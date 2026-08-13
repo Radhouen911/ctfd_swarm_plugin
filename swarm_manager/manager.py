@@ -1,4 +1,5 @@
 import os
+import secrets
 import time
 
 import docker
@@ -19,6 +20,11 @@ from .traefik_labels import build_labels
 # default; this must be set per deployment based on real host memory
 # and the mem_limit_mb challenges actually use.
 MAX_CONCURRENT_INSTANCES = int(os.environ.get("CTF_MAX_CONCURRENT_INSTANCES", "20"))
+
+# Base domain challenge subdomains are served under, e.g. "chal.ctf" locally
+# or "chal.example.com" in production. The real wildcard DNS record is a
+# deployment-time task (see docs/TASKS.md step 2); this just needs to match it.
+BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "chal.ctf")
 
 LABEL_TEAM_ID = "ctf.team_id"
 LABEL_CHALLENGE_ID = "ctf.challenge_id"
@@ -51,8 +57,20 @@ def service_name_for(challenge_id: int, team_id: int) -> str:
     return f"chal-{challenge_id}-team-{team_id}"
 
 
-def subdomain_for(challenge_id: int, team_id: int) -> str:
-    return f"team{team_id}-chal{challenge_id}.chal.ctf"
+def generate_subdomain() -> str:
+    """
+    Called once per spawn(), never derived from team_id/challenge_id: a
+    subdomain like team12-chal3.chal.ctf lets any team guess every other
+    team's URL just by incrementing an integer, defeating per-team secrets
+    (e.g. randomized flags). Uses a CSPRNG (secrets, not `random`, which
+    isn't meant for anything security-sensitive) so the only way to find
+    an instance's URL is to already have it.
+
+    token_hex (not token_urlsafe) because DNS labels only allow letters,
+    digits, and hyphens - token_urlsafe's alphabet includes "_", which
+    would occasionally produce an invalid label.
+    """
+    return f"{secrets.token_hex(8)}.{BASE_DOMAIN}"
 
 
 def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
@@ -74,7 +92,7 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         )
 
     network_name = create_team_network(team_id)
-    subdomain = subdomain_for(challenge_id, team_id)
+    subdomain = generate_subdomain()
 
     now = time.time()
     labels = build_labels(service_name, subdomain, container_port)
