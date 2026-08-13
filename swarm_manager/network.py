@@ -87,9 +87,16 @@ def _create_network_with_retry(client: docker.DockerClient, network_name: str, t
             # and the daemon's read/write paths for networks don't appear
             # to be fully consistent with each other on this setup - get()
             # can 404 immediately before create() 409s as a duplicate. Either
-            # way, someone else already made it, so just fetch it.
+            # way, someone else already made it, so just fetch it. That
+            # fetch can itself 404 (both read/write paths lagging at once),
+            # so retry it too instead of letting it escape.
             if "already exists" in str(exc).lower():
-                return client.networks.get(network_name)
+                last_error = exc
+                try:
+                    return client.networks.get(network_name)
+                except NotFound:
+                    time.sleep(0.5)
+                    continue
             raise
 
     raise RuntimeError(

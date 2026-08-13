@@ -1,0 +1,146 @@
+"""
+Integration tests for swarm_manager/manager.py - hit a real Docker daemon
+in Swarm mode with a running ctf_traefik service, same requirement as
+test_network_integration.py.
+
+Run manually with: pytest tests/test_manager_integration.py -v
+"""
+
+import time
+
+import docker
+import pytest
+
+from swarm_manager.interface import InstanceStatus
+from swarm_manager.manager import service_name_for, spawn, status, stop, list_instances
+from swarm_manager.network import TRAEFIK_SERVICE_NAME, network_name_for_team
+
+
+def _swarm_with_traefik_available() -> bool:
+    try:
+        client = docker.from_env()
+        client.services.get(TRAEFIK_SERVICE_NAME)
+        return True
+    except Exception:
+        return False
+
+
+requires_swarm = pytest.mark.skipif(
+    not _swarm_with_traefik_available(),
+    reason="requires a running Docker Swarm with the ctf_traefik service (see traefik/docker-stack.yml)",
+)
+
+TEST_IMAGE = "traefik/whoami"
+
+
+@pytest.fixture
+def client():
+    return docker.from_env()
+
+
+@requires_swarm
+def test_spawn_then_stop_single_instance(client):
+    team_id, challenge_id = 8001, 1
+    service_name = service_name_for(challenge_id, team_id)
+    try:
+        info = spawn(challenge_id, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        assert info.service_name == service_name
+        assert info.status in (InstanceStatus.STARTING, InstanceStatus.RUNNING)
+        assert info.expires_at > info.started_at
+
+        fetched = status(service_name)
+        assert fetched is not None
+        assert fetched.service_id == info.service_id
+    finally:
+        stop(service_name)
+
+
+@requires_swarm
+def test_spawn_is_idempotent(client):
+    team_id, challenge_id = 8002, 1
+    service_name = service_name_for(challenge_id, team_id)
+    try:
+        first = spawn(challenge_id, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        second = spawn(challenge_id, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        assert first.service_id == second.service_id
+        matches = client.services.list(filters={"name": service_name})
+        assert len(matches) == 1
+    finally:
+        stop(service_name)
+
+
+@requires_swarm
+def test_status_returns_none_for_unknown_service():
+    assert status("no-such-service") is None
+
+
+@requires_swarm
+def test_stop_is_safe_when_service_never_existed():
+    stop("no-such-service")
+
+
+@requires_swarm
+def test_network_survives_until_teams_last_instance_stops(client):
+    """
+    Regression test for the team-network-sharing design: stop() must only
+    remove a team's network once none of their instances are left, not on
+    every stop(). Spawns two challenges for one team, stops one, checks the
+    network is still there, stops the other, checks it's gone.
+    """
+    team_id = 8003
+    service_a = service_name_for(1, team_id)
+    service_b = service_name_for(2, team_id)
+    network_name = network_name_for_team(team_id)
+
+    try:
+        spawn(1, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        spawn(2, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        stop(service_a)
+        assert client.networks.get(network_name) is not None
+
+        stop(service_b)
+        _assert_network_eventually_gone(client, network_name)
+    finally:
+        stop(service_a)
+        stop(service_b)
+
+
+def _assert_network_eventually_gone(client, network_name: str, timeout: float = 10.0) -> None:
+    """
+    stop()'s network cleanup only guarantees the daemon's removal endpoint
+    reported success - a separate, immediately-following get() call isn't
+    guaranteed to observe that yet (same Docker Desktop consistency lag
+    covered in test_network_integration.py). Give it a short grace window.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            client.networks.get(network_name)
+        except docker.errors.NotFound:
+            return
+        time.sleep(0.5)
+
+    pytest.fail(f"network {network_name!r} still visible {timeout}s after removal")
+
+
+@requires_swarm
+def test_list_instances_filters_by_team(client):
+    team_a, team_b = 8004, 8005
+    service_a = service_name_for(1, team_a)
+    service_b = service_name_for(1, team_b)
+
+    try:
+        spawn(1, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        spawn(1, team_b, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        team_a_only = list_instances(team_id=team_a)
+        assert [i.service_name for i in team_a_only] == [service_a]
+
+        team_b_only = list_instances(team_id=team_b)
+        assert [i.service_name for i in team_b_only] == [service_b]
+    finally:
+        stop(service_a)
+        stop(service_b)

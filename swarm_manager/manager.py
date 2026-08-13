@@ -1,2 +1,186 @@
-# Dev A: Docker SDK service create/remove/inspect logic goes here.
-# Implements the functions declared in interface.py.
+import time
+
+import docker
+from docker.errors import APIError, NotFound
+from docker.types import Resources
+
+from .interface import InstanceInfo, InstanceStatus
+from .network import create_team_network, network_name_for_team, remove_team_network_if_unused
+from .traefik_labels import build_labels
+
+LABEL_TEAM_ID = "ctf.team_id"
+LABEL_CHALLENGE_ID = "ctf.challenge_id"
+LABEL_SUBDOMAIN = "ctf.subdomain"
+LABEL_STARTED_AT = "ctf.started_at"
+LABEL_EXPIRES_AT = "ctf.expires_at"
+
+# Docker's own task states, collapsed down to our four InstanceStatus values.
+_TASK_STATE_MAP = {
+    "new": InstanceStatus.STARTING,
+    "pending": InstanceStatus.STARTING,
+    "assigned": InstanceStatus.STARTING,
+    "accepted": InstanceStatus.STARTING,
+    "preparing": InstanceStatus.STARTING,
+    "starting": InstanceStatus.STARTING,
+    "running": InstanceStatus.RUNNING,
+    "complete": InstanceStatus.STOPPED,
+    "shutdown": InstanceStatus.STOPPED,
+    "failed": InstanceStatus.ERROR,
+    "rejected": InstanceStatus.ERROR,
+    "orphaned": InstanceStatus.ERROR,
+}
+
+
+def _client() -> docker.DockerClient:
+    return docker.from_env()
+
+
+def service_name_for(challenge_id: int, team_id: int) -> str:
+    return f"chal-{challenge_id}-team-{team_id}"
+
+
+def subdomain_for(challenge_id: int, team_id: int) -> str:
+    return f"team{team_id}-chal{challenge_id}.chal.ctf"
+
+
+def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
+          ttl_seconds: int, cpu_limit: float = 0.5, mem_limit_mb: int = 256) -> InstanceInfo:
+    client = _client()
+    service_name = service_name_for(challenge_id, team_id)
+
+    try:
+        existing = client.services.get(service_name)
+        return _service_to_info(existing)
+    except NotFound:
+        pass
+
+    network_name = create_team_network(team_id)
+    subdomain = subdomain_for(challenge_id, team_id)
+
+    now = time.time()
+    labels = build_labels(service_name, subdomain, container_port)
+    labels.update({
+        LABEL_TEAM_ID: str(team_id),
+        LABEL_CHALLENGE_ID: str(challenge_id),
+        LABEL_SUBDOMAIN: subdomain,
+        LABEL_STARTED_AT: str(now),
+        LABEL_EXPIRES_AT: str(now + ttl_seconds),
+    })
+
+    service = _create_service_with_retry(
+        client,
+        image=image,
+        name=service_name,
+        labels=labels,
+        networks=[network_name],
+        resources=Resources(
+            cpu_limit=int(cpu_limit * 1_000_000_000),
+            mem_limit=mem_limit_mb * 1024 * 1024,
+        ),
+    )
+
+    return _service_to_info(service)
+
+
+def stop(service_name: str) -> None:
+    client = _client()
+
+    try:
+        service = client.services.get(service_name)
+    except NotFound:
+        return
+
+    team_id = int(service.attrs["Spec"]["Labels"][LABEL_TEAM_ID])
+
+    service.remove()
+    _wait_until_service_gone(client, service_name, timeout=30.0)
+
+    if not list_instances(team_id=team_id):
+        remove_team_network_if_unused(team_id)
+
+
+def status(service_name: str) -> InstanceInfo | None:
+    client = _client()
+    try:
+        service = client.services.get(service_name)
+    except NotFound:
+        return None
+    return _service_to_info(service)
+
+
+def list_instances(team_id: int | None = None) -> list[InstanceInfo]:
+    client = _client()
+    label_filter = f"{LABEL_TEAM_ID}={team_id}" if team_id is not None else LABEL_TEAM_ID
+    services = client.services.list(filters={"label": label_filter})
+    return [_service_to_info(service) for service in services]
+
+
+def _wait_until_service_gone(client: docker.DockerClient, service_name: str, timeout: float) -> None:
+    """
+    service.remove() returning doesn't guarantee list_instances() run right
+    after will reflect it yet - same read/write lag we hit throughout
+    network.py. stop() needs that guarantee before deciding whether the
+    team has any instances left, so poll until the service is really gone.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            client.services.get(service_name)
+        except NotFound:
+            return
+        time.sleep(0.5)
+
+
+def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.0, **create_kwargs):
+    """
+    Same idempotency concern as network.py's _create_network_with_retry:
+    two rapid spawn() calls for the same (challenge_id, team_id) could both
+    pass the existence check above before either finishes creating, and the
+    second create() would then 409 as a duplicate. Recover by fetching the
+    service that was actually created instead of failing the whole spawn.
+    """
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            return client.services.create(**create_kwargs)
+        except APIError as exc:
+            if "already exists" in str(exc).lower():
+                try:
+                    return client.services.get(create_kwargs["name"])
+                except NotFound:
+                    last_error = exc
+                    time.sleep(0.5)
+                    continue
+            raise
+
+    raise RuntimeError(
+        f"Could not create service {create_kwargs.get('name')!r} after {timeout}s"
+    ) from last_error
+
+
+def _service_to_info(service) -> InstanceInfo:
+    labels = service.attrs["Spec"]["Labels"]
+    tasks = service.tasks()
+    status = _status_from_tasks(tasks)
+
+    return InstanceInfo(
+        service_id=service.id,
+        service_name=service.name,
+        subdomain=labels.get(LABEL_SUBDOMAIN, ""),
+        status=status,
+        started_at=float(labels.get(LABEL_STARTED_AT, 0)),
+        expires_at=float(labels.get(LABEL_EXPIRES_AT, 0)),
+    )
+
+
+def _status_from_tasks(tasks: list) -> InstanceStatus:
+    if not tasks:
+        return InstanceStatus.STARTING
+
+    # A service can have old, shut-down tasks alongside the current one
+    # (e.g. right after an update). The most recently created task is the
+    # one that reflects what's actually happening now.
+    latest = max(tasks, key=lambda t: t["CreatedAt"])
+    docker_state = latest["Status"]["State"]
+    return _TASK_STATE_MAP.get(docker_state, InstanceStatus.ERROR)
