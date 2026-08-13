@@ -11,7 +11,8 @@ import time
 import docker
 import pytest
 
-from swarm_manager.interface import InstanceStatus
+import swarm_manager.manager as manager
+from swarm_manager.interface import CapacityError, InstanceStatus
 from swarm_manager.manager import service_name_for, spawn, status, stop, list_instances
 from swarm_manager.network import TRAEFIK_SERVICE_NAME, network_name_for_team
 
@@ -144,3 +145,34 @@ def test_list_instances_filters_by_team(client):
     finally:
         stop(service_a)
         stop(service_b)
+
+
+@requires_swarm
+def test_spawn_rejects_new_instances_past_capacity(monkeypatch):
+    """
+    A genuinely new instance must be rejected once the cluster-wide cap is
+    reached, but re-fetching a team's own already-running instance must
+    still work even while at capacity - it doesn't make the cluster any
+    fuller, so it shouldn't be blocked by a check meant to stop growth.
+    """
+    monkeypatch.setattr(manager, "MAX_CONCURRENT_INSTANCES", 2)
+
+    team_a, team_b, team_c = 8101, 8102, 8103
+    service_a = service_name_for(1, team_a)
+    service_b = service_name_for(1, team_b)
+    service_c = service_name_for(1, team_c)
+
+    try:
+        spawn(1, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        spawn(1, team_b, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        with pytest.raises(CapacityError):
+            spawn(1, team_c, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        # re-fetching an existing instance must still work at capacity
+        info = spawn(1, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        assert info.service_name == service_a
+    finally:
+        stop(service_a)
+        stop(service_b)
+        stop(service_c)

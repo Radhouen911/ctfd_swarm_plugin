@@ -1,12 +1,24 @@
+import os
 import time
 
 import docker
 from docker.errors import APIError, NotFound
 from docker.types import Resources
 
-from .interface import InstanceInfo, InstanceStatus
+from .interface import CapacityError, InstanceInfo, InstanceStatus
 from .network import create_team_network, network_name_for_team, remove_team_network_if_unused
 from .traefik_labels import build_labels
+
+# Cluster-wide cap on concurrent instances. This is a compute limit (host
+# memory), not the same constraint as network.py's per-team network design
+# (Swarm's overlay networks get unreliable past ~1000, which per-team
+# networks already keep well under). A default here would need to match
+# whatever machine this actually runs on - e.g. this dev box has ~8GB
+# for Docker, and 200 instances at the default 256MB each would need
+# ~51GB, more than 6x what's available. So there's no safe one-size
+# default; this must be set per deployment based on real host memory
+# and the mem_limit_mb challenges actually use.
+MAX_CONCURRENT_INSTANCES = int(os.environ.get("CTF_MAX_CONCURRENT_INSTANCES", "20"))
 
 LABEL_TEAM_ID = "ctf.team_id"
 LABEL_CHALLENGE_ID = "ctf.challenge_id"
@@ -53,6 +65,13 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         return _service_to_info(existing)
     except NotFound:
         pass
+
+    current_count = len(list_instances())
+    if current_count >= MAX_CONCURRENT_INSTANCES:
+        raise CapacityError(
+            f"cluster is at capacity ({current_count}/{MAX_CONCURRENT_INSTANCES} "
+            "running instances) - try again once some instances are stopped"
+        )
 
     network_name = create_team_network(team_id)
     subdomain = subdomain_for(challenge_id, team_id)

@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 
+class CapacityError(Exception):
+    """Raised by spawn() when the cluster-wide instance cap is reached."""
+
+
 class InstanceStatus(str, Enum):
     STARTING = "starting"
     RUNNING = "running"
@@ -34,6 +38,11 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
     and overlay network, and return its info. Must be idempotent per
     (challenge_id, team_id): if an instance already exists, return it
     instead of creating a duplicate.
+
+    Raises CapacityError if the cluster-wide instance cap is already
+    reached and this would be a genuinely new instance (the idempotent
+    case above is never blocked - a team re-fetching their own already
+    running instance can't make the cluster any fuller).
     """
     raise NotImplementedError
 
