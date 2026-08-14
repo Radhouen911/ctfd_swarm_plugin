@@ -3,9 +3,16 @@ import time
 import docker
 from docker.errors import APIError, NotFound
 
-TRAEFIK_SERVICE_NAME = "ctf_traefik"
+# Traefik stays on this network permanently (set once in
+# traefik/docker-stack.yml, never changed at runtime). Challenge containers
+# join it too, in addition to their team's isolation network, so Traefik
+# can always reach them without ever needing its own service spec updated.
+# Earlier this worked the other way - Traefik joined every team's network
+# as it was created/removed - which meant Traefik's own service restarted
+# on every single spawn/stop, cluster-wide, for every team's traffic.
+ROUTING_NETWORK = "ctf-public"
+
 UPDATE_TIMEOUT_SECONDS = 30
-OUT_OF_SEQUENCE_RETRIES = 5
 
 
 def _client() -> docker.DockerClient:
@@ -25,19 +32,17 @@ def network_name_for_team(team_id: int) -> str:
 
 def create_team_network(team_id: int) -> str:
     """
-    Create the team's overlay network if it doesn't exist yet, and make sure
-    Traefik is attached to it so it can reach containers on it. Idempotent:
+    Create the team's overlay network if it doesn't exist yet. Idempotent:
     safe to call on every spawn, even if the team's network already exists.
     """
     client = _client()
     network_name = network_name_for_team(team_id)
 
     try:
-        network = client.networks.get(network_name)
+        client.networks.get(network_name)
     except NotFound:
-        network = _create_network_with_retry(client, network_name)
+        _create_network_with_retry(client, network_name)
 
-    _ensure_traefik_attached(client, network.id)
     return network_name
 
 
@@ -56,7 +61,6 @@ def remove_team_network_if_unused(team_id: int) -> None:
     except NotFound:
         return
 
-    _ensure_traefik_detached(client, network.id)
     _remove_network_with_retry(network, timeout=UPDATE_TIMEOUT_SECONDS)
 
 
@@ -104,87 +108,13 @@ def _create_network_with_retry(client: docker.DockerClient, network_name: str, t
     ) from last_error
 
 
-def _ensure_traefik_attached(client: docker.DockerClient, network_id: str) -> None:
-    def already_attached(network_ids: set[str]) -> bool:
-        return network_id in network_ids
-
-    _update_traefik_networks(client, add=network_id, skip_if=already_attached)
-
-
-def _ensure_traefik_detached(client: docker.DockerClient, network_id: str) -> None:
-    def already_detached(network_ids: set[str]) -> bool:
-        return network_id not in network_ids
-
-    _update_traefik_networks(client, remove=network_id, skip_if=already_detached)
-
-
-def _update_traefik_networks(client, add=None, remove=None, skip_if=None) -> None:
-    """
-    Change which networks the Traefik service is attached to.
-
-    Swarm service updates use optimistic concurrency: each update targets a
-    specific service version, and a second update issued before Swarm has
-    finished applying the first one is rejected with "update out of
-    sequence" rather than queued. Two of our own calls can race this way
-    (e.g. a spawn attaching a network right after a stop detached a
-    different one), so re-fetch the service and retry on that specific
-    conflict instead of failing the whole operation.
-    """
-    last_error = None
-    for _ in range(OUT_OF_SEQUENCE_RETRIES):
-        traefik = client.services.get(TRAEFIK_SERVICE_NAME)
-        current = {n["Target"] for n in traefik.attrs["Spec"]["TaskTemplate"]["Networks"]}
-
-        if skip_if and skip_if(current):
-            return
-
-        desired = set(current)
-        if add:
-            desired.add(add)
-        if remove:
-            desired.discard(remove)
-
-        try:
-            traefik.update(networks=list(desired))
-        except APIError as exc:
-            if "update out of sequence" in str(exc):
-                last_error = exc
-                time.sleep(0.5)
-                continue
-            raise
-        else:
-            _wait_for_traefik_update(client, timeout=UPDATE_TIMEOUT_SECONDS)
-            return
-
-    raise RuntimeError(
-        f"Could not update Traefik's networks after {OUT_OF_SEQUENCE_RETRIES} attempts"
-    ) from last_error
-
-
-def _wait_for_traefik_update(client: docker.DockerClient, timeout: float) -> None:
-    """
-    service.update() only changes the desired spec; Swarm then rolls that out
-    to the running task asynchronously. Poll until Traefik's UpdateStatus
-    reports the rollout finished (or there's no UpdateStatus at all, meaning
-    nothing is in progress) before letting the caller continue.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        traefik = client.services.get(TRAEFIK_SERVICE_NAME)
-        update_status = traefik.attrs.get("UpdateStatus")
-        if not update_status or update_status.get("State") == "completed":
-            return
-        time.sleep(1)
-
-
 def _remove_network_with_retry(network, timeout: float) -> None:
     """
-    Even after the update rollout completes and the network's own attachment
-    list reads empty, the daemon can still reject removal with "in use by
-    task" for several more seconds - that field lags the internal state that
-    actually gates removal. Polling it isn't reliable, so instead retry the
-    removal itself, which is the only true test of whether Docker considers
-    the network free.
+    A network can be rejected as "in use by task" for a while after the
+    last container using it stops - that's daemon-internal state that lags
+    what's actually observable. Polling isn't reliable, so instead retry
+    the removal itself, which is the only true test of whether Docker
+    considers the network free.
     """
     client = network.client
     deadline = time.monotonic() + timeout

@@ -1,8 +1,8 @@
 """
 Integration tests for swarm_manager/network.py - these hit a real Docker
-daemon in Swarm mode with a running ctf_traefik service, unlike the pure
-unit tests for traefik_labels.py. Skipped automatically if that
-environment isn't available (e.g. Docker Desktop isn't running).
+daemon in Swarm mode, unlike the pure unit tests for traefik_labels.py.
+Skipped automatically if that environment isn't available (e.g. Docker
+Desktop isn't running).
 
 Run manually with: pytest tests/test_network_integration.py -v
 """
@@ -13,25 +13,24 @@ import docker
 import pytest
 
 from swarm_manager.network import (
-    TRAEFIK_SERVICE_NAME,
     create_team_network,
     network_name_for_team,
     remove_team_network_if_unused,
 )
 
 
-def _swarm_with_traefik_available() -> bool:
+def _swarm_available() -> bool:
     try:
         client = docker.from_env()
-        client.services.get(TRAEFIK_SERVICE_NAME)
+        client.ping()
         return True
     except Exception:
         return False
 
 
 requires_swarm = pytest.mark.skipif(
-    not _swarm_with_traefik_available(),
-    reason="requires a running Docker Swarm with the ctf_traefik service (see traefik/docker-stack.yml)",
+    not _swarm_available(),
+    reason="requires a running Docker Swarm (Docker Desktop with Swarm mode initialized)",
 )
 
 
@@ -48,10 +47,8 @@ def test_create_then_remove_single_team_network(client):
     assert network_name == network_name_for_team(team_id)
     network = client.networks.get(network_name)
     assert network is not None
-
-    traefik = client.services.get(TRAEFIK_SERVICE_NAME)
-    traefik_networks = {n["Target"] for n in traefik.attrs["Spec"]["TaskTemplate"]["Networks"]}
-    assert network.id in traefik_networks
+    assert network.attrs["Driver"] == "overlay"
+    assert network.attrs["Attachable"] is True
 
     remove_team_network_if_unused(team_id)
 
@@ -75,14 +72,18 @@ def test_create_is_idempotent(client):
 @requires_swarm
 def test_rapid_create_and_remove_across_multiple_teams(client):
     """
-    Regression test for two races found while building this module:
-    - "update out of sequence" when consecutive Traefik service updates
-      (attach/detach) are issued before the prior one converges.
-    - network removal rejected as "in use by task" even after the
-      network's own attachment list already reads empty.
-    Both showed up specifically when several teams' networks were
-    created/removed back-to-back, which is the realistic case (several
-    players spawning around the same time).
+    Regression test for a race found while building this module: network
+    removal rejected as "in use by task" even after the network's own
+    attachment list already reads empty - daemon-internal state that lags
+    what's actually observable. Showed up specifically when several teams'
+    networks were created/removed back-to-back, which is the realistic
+    case (several players spawning around the same time).
+
+    (This used to also cover a Traefik-service-update race, back when
+    network.py attached/detached Traefik itself on every team network
+    create/remove. That's gone now - Traefik stays on one permanent
+    shared network, challenge containers join it directly instead - so
+    that race no longer applies here.)
     """
     team_ids = [9101, 9102, 9103]
     try:

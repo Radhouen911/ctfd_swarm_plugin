@@ -1,7 +1,8 @@
 """
 Integration tests for swarm_manager/manager.py - hit a real Docker daemon
-in Swarm mode with a running ctf_traefik service, same requirement as
-test_network_integration.py.
+in Swarm mode. Spawned services join ROUTING_NETWORK (see network.py) so
+Traefik can reach them, but nothing here requires Traefik's own service to
+exist - only that the shared network itself is reachable.
 
 Run manually with: pytest tests/test_manager_integration.py -v
 """
@@ -14,21 +15,21 @@ import pytest
 import swarm_manager.manager as manager
 from swarm_manager.interface import CapacityError, InstanceStatus
 from swarm_manager.manager import service_name_for, spawn, status, stop, list_instances
-from swarm_manager.network import TRAEFIK_SERVICE_NAME, network_name_for_team
+from swarm_manager.network import ROUTING_NETWORK, network_name_for_team
 
 
-def _swarm_with_traefik_available() -> bool:
+def _swarm_available() -> bool:
     try:
         client = docker.from_env()
-        client.services.get(TRAEFIK_SERVICE_NAME)
+        client.ping()
         return True
     except Exception:
         return False
 
 
 requires_swarm = pytest.mark.skipif(
-    not _swarm_with_traefik_available(),
-    reason="requires a running Docker Swarm with the ctf_traefik service (see traefik/docker-stack.yml)",
+    not _swarm_available(),
+    reason="requires a running Docker Swarm (Docker Desktop with Swarm mode initialized)",
 )
 
 TEST_IMAGE = "traefik/whoami"
@@ -53,6 +54,29 @@ def test_spawn_then_stop_single_instance(client):
         fetched = status(service_name)
         assert fetched is not None
         assert fetched.service_id == info.service_id
+    finally:
+        stop(service_name)
+
+
+@requires_swarm
+def test_spawn_joins_both_team_and_routing_network(client):
+    """
+    Spawned services must join two networks: their team's isolation
+    network (so teammates share it, other teams don't) and the permanent
+    shared ROUTING_NETWORK (so Traefik can reach them without ever needing
+    its own service spec - and therefore its own restart - touched).
+    """
+    team_id, challenge_id = 8006, 1
+    service_name = service_name_for(challenge_id, team_id)
+    try:
+        spawn(challenge_id, team_id, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        service = client.services.get(service_name)
+        network_ids = {n["Target"] for n in service.attrs["Spec"]["TaskTemplate"]["Networks"]}
+        network_names = {client.networks.get(nid).name for nid in network_ids}
+
+        assert network_name_for_team(team_id) in network_names
+        assert ROUTING_NETWORK in network_names
     finally:
         stop(service_name)
 

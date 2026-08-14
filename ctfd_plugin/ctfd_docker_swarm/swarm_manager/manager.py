@@ -7,7 +7,7 @@ from docker.errors import APIError, NotFound
 from docker.types import Resources, RestartPolicy
 
 from .interface import CapacityError, InstanceInfo, InstanceStatus
-from .network import create_team_network, network_name_for_team, remove_team_network_if_unused
+from .network import ROUTING_NETWORK, create_team_network, network_name_for_team, remove_team_network_if_unused
 from .traefik_labels import build_labels
 
 # Cluster-wide cap on concurrent instances. This is a compute limit (host
@@ -119,7 +119,7 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         image=image,
         name=service_name,
         labels=labels,
-        networks=[network_name],
+        networks=[network_name, ROUTING_NETWORK],
         resources=Resources(
             cpu_limit=int(cpu_limit * 1_000_000_000),
             mem_limit=mem_limit_mb * 1024 * 1024,
