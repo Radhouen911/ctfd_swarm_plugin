@@ -10,6 +10,8 @@ services:
       - "--entrypoints.web.address=:80"
       - "--api.dashboard=true"
       - "--api.insecure=true"
+      - "--accesslog=true"
+      - "--accesslog.format=json"
     ports:
       - target: 80
         published: ${CTF_PUBLIC_PORT:-80}
