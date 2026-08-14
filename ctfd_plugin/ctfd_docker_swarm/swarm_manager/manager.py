@@ -4,7 +4,7 @@ import time
 
 import docker
 from docker.errors import APIError, NotFound
-from docker.types import Resources
+from docker.types import Resources, RestartPolicy
 
 from .interface import CapacityError, InstanceInfo, InstanceStatus
 from .network import create_team_network, network_name_for_team, remove_team_network_if_unused
@@ -25,6 +25,16 @@ MAX_CONCURRENT_INSTANCES = int(os.environ.get("CTF_MAX_CONCURRENT_INSTANCES", "2
 # or "chal.example.com" in production. The real wildcard DNS record is a
 # deployment-time task (see docs/TASKS.md step 2); this just needs to match it.
 BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "chal.ctf")
+
+# Docker's own default restart policy for a service is condition="any"
+# with unlimited attempts - a challenge image that exits cleanly on its
+# own (e.g. a misconfigured image, or someone testing with hello-world,
+# which just prints a message and exits 0) gets endlessly relaunched
+# rather than failing visibly. on-failure + a cap means a real crash
+# still self-heals a few times, but a genuinely broken image stops
+# retrying and shows up as a real, visible failure instead of silent
+# infinite churn.
+RESTART_MAX_ATTEMPTS = 3
 
 LABEL_TEAM_ID = "ctf.team_id"
 LABEL_CHALLENGE_ID = "ctf.challenge_id"
@@ -113,6 +123,10 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         resources=Resources(
             cpu_limit=int(cpu_limit * 1_000_000_000),
             mem_limit=mem_limit_mb * 1024 * 1024,
+        ),
+        restart_policy=RestartPolicy(
+            condition="on-failure",
+            max_attempts=RESTART_MAX_ATTEMPTS,
         ),
     )
 
