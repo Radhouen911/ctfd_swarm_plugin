@@ -5,7 +5,10 @@
 
 <div class="swarm-instance-panel mb-2" data-challenge-id="{{ challenge.id }}">
 	<button type="button" class="btn btn-primary swarm-spawn-btn">Spawn Instance</button>
-	<button type="button" class="btn btn-danger swarm-stop-btn" style="display: none;">Stop Instance</button>
-	<div class="swarm-status mt-2"></div>
+	<div class="swarm-running d-none">
+		<a class="swarm-link" href="#" target="_blank" rel="noopener"></a>
+		<span class="swarm-countdown text-muted ms-2"></span>
+		<button type="button" class="btn btn-sm btn-danger swarm-stop-btn ms-2">Stop</button>
+	</div>
 </div>
 {% endblock %}

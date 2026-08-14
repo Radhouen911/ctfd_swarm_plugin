@@ -16,6 +16,8 @@ CTFd._internal.challenge.postRender = function() {};
 // CTFd renders the modal, since it doesn't depend on CTFd calling
 // anything of ours.
 
+var swarmTimers = {};
+
 function swarmRequest(path, method) {
   return fetch(window.init.urlRoot + path, {
     method: method,
@@ -30,24 +32,54 @@ function swarmRequest(path, method) {
   });
 }
 
+function swarmFormatRemaining(secondsLeft) {
+  if (secondsLeft <= 0) return "expired";
+  var m = Math.floor(secondsLeft / 60);
+  var s = secondsLeft % 60;
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}
+
+function swarmStopCountdown(challengeId) {
+  if (swarmTimers[challengeId]) {
+    clearInterval(swarmTimers[challengeId]);
+    delete swarmTimers[challengeId];
+  }
+}
+
+function swarmStartCountdown(panel, challengeId, expiresAt) {
+  swarmStopCountdown(challengeId);
+  var countdownEl = panel.querySelector(".swarm-countdown");
+
+  function tick() {
+    var secondsLeft = Math.round(expiresAt - Date.now() / 1000);
+    countdownEl.textContent = swarmFormatRemaining(secondsLeft);
+    if (secondsLeft <= 0) {
+      swarmStopCountdown(challengeId);
+    }
+  }
+
+  tick();
+  swarmTimers[challengeId] = setInterval(tick, 1000);
+}
+
 function swarmRenderInstance(panel, info) {
+  var challengeId = panel.dataset.challengeId;
   var spawnBtn = panel.querySelector(".swarm-spawn-btn");
-  var stopBtn = panel.querySelector(".swarm-stop-btn");
-  var statusEl = panel.querySelector(".swarm-status");
+  var runningEl = panel.querySelector(".swarm-running");
+  var linkEl = panel.querySelector(".swarm-link");
 
   if (!info) {
-    spawnBtn.style.display = "";
-    stopBtn.style.display = "none";
-    statusEl.textContent = "";
+    swarmStopCountdown(challengeId);
+    spawnBtn.classList.remove("d-none");
+    runningEl.classList.add("d-none");
     return;
   }
-  spawnBtn.style.display = "none";
-  stopBtn.style.display = "";
-  var expires = new Date(info.expires_at * 1000).toLocaleTimeString();
-  statusEl.innerHTML =
-    "Status: " + info.status + "<br>" +
-    "URL: <a href=\"http://" + info.subdomain + "\" target=\"_blank\">" + info.subdomain + "</a><br>" +
-    "Expires: " + expires;
+
+  spawnBtn.classList.add("d-none");
+  runningEl.classList.remove("d-none");
+  linkEl.href = "http://" + info.subdomain;
+  linkEl.textContent = info.subdomain;
+  swarmStartCountdown(panel, challengeId, info.expires_at);
 }
 
 function swarmRefreshStatus(panel) {
@@ -91,8 +123,9 @@ document.addEventListener("click", function (event) {
 
 // The panel exists in the DOM as soon as the challenge modal's HTML is
 // inserted, regardless of Alpine's own init timing, so a MutationObserver
-// watching for it appearing is a reliable way to trigger the initial
-// status check without depending on any CTFd-specific lifecycle hook.
+// watching for it appearing/disappearing is a reliable way to trigger the
+// initial status check (and stop the countdown timer on close) without
+// depending on any CTFd-specific lifecycle hook.
 new MutationObserver(function (mutations) {
   mutations.forEach(function (mutation) {
     mutation.addedNodes.forEach(function (node) {
@@ -106,6 +139,18 @@ new MutationObserver(function (mutations) {
         if (panel.dataset.swarmStatusChecked) return;
         panel.dataset.swarmStatusChecked = "true";
         swarmRefreshStatus(panel);
+      });
+    });
+
+    mutation.removedNodes.forEach(function (node) {
+      if (node.nodeType !== 1) return;
+      var panels = node.classList && node.classList.contains("swarm-instance-panel")
+        ? [node]
+        : node.querySelectorAll
+        ? node.querySelectorAll(".swarm-instance-panel")
+        : [];
+      panels.forEach(function (panel) {
+        swarmStopCountdown(panel.dataset.challengeId);
       });
     });
   });
