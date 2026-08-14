@@ -1,0 +1,40 @@
+{% extends "admin/challenges/update.html" %}
+
+{% block position %}
+{{ super() }}
+
+<div class="form-group">
+	<label>
+		Docker Image:
+	</label>
+	<input type="text" class="form-control" name="docker_image" value="{{ challenge.docker_image }}" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Container Port:
+	</label>
+	<input type="number" class="form-control" name="container_port" value="{{ challenge.container_port }}" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Instance Lifetime (seconds):
+	</label>
+	<input type="number" class="form-control" name="ttl_seconds" value="{{ challenge.ttl_seconds }}" required>
+</div>
+
+<div class="form-group">
+	<label>
+		CPU Limit:
+	</label>
+	<input type="number" step="0.1" class="form-control" name="cpu_limit" value="{{ challenge.cpu_limit }}" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Memory Limit (MB):
+	</label>
+	<input type="number" class="form-control" name="mem_limit_mb" value="{{ challenge.mem_limit_mb }}" required>
+</div>
+{% endblock %}

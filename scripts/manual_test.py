@@ -13,7 +13,7 @@ Usage:
 import argparse
 import sys
 
-sys.path.insert(0, ".")
+sys.path.insert(0, "ctfd_plugin/ctfd_docker_swarm")
 
 from swarm_manager.manager import service_name_for, spawn, status, stop, list_instances
 

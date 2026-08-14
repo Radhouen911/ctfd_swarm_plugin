@@ -1,0 +1,54 @@
+{% extends "admin/challenges/create.html" %}
+
+{% block type %}
+<input type="hidden" value="swarm" name="type" id="chaltype">
+{% endblock %}
+
+{% block attribution %}
+<div class="form-group">
+	<label>
+		Docker Image:<br>
+		<small class="form-text text-muted">
+			The image to spawn for each team, e.g. myregistry/pwn-1:latest
+		</small>
+	</label>
+	<input type="text" class="form-control" name="docker_image" placeholder="e.g. traefik/whoami" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Container Port:<br>
+		<small class="form-text text-muted">
+			The port the challenge listens on inside its own container. Does not need to be unique across challenges.
+		</small>
+	</label>
+	<input type="number" class="form-control" name="container_port" placeholder="e.g. 80" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Instance Lifetime (seconds):<br>
+		<small class="form-text text-muted">
+			How long a spawned instance runs before it's automatically stopped.
+		</small>
+	</label>
+	<input type="number" class="form-control" name="ttl_seconds" value="3600" required>
+</div>
+
+<div class="form-group">
+	<label>
+		CPU Limit:<br>
+		<small class="form-text text-muted">
+			Fraction of one CPU core, e.g. 0.5
+		</small>
+	</label>
+	<input type="number" step="0.1" class="form-control" name="cpu_limit" value="0.5" required>
+</div>
+
+<div class="form-group">
+	<label>
+		Memory Limit (MB):
+	</label>
+	<input type="number" class="form-control" name="mem_limit_mb" value="256" required>
+</div>
+{% endblock %}

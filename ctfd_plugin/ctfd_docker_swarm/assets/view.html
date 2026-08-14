@@ -1,0 +1,11 @@
+{% extends "challenge.html" %}
+
+{% block description %}
+{{ super() }}
+
+<div class="swarm-instance-panel mb-2" data-challenge-id="{{ challenge.id }}">
+	<button type="button" class="btn btn-primary swarm-spawn-btn">Spawn Instance</button>
+	<button type="button" class="btn btn-danger swarm-stop-btn" style="display: none;">Stop Instance</button>
+	<div class="swarm-status mt-2"></div>
+</div>
+{% endblock %}
