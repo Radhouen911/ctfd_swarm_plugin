@@ -19,7 +19,17 @@ from .traefik_labels import build_labels
 # ~51GB, more than 6x what's available. So there's no safe one-size
 # default; this must be set per deployment based on real host memory
 # and the mem_limit_mb challenges actually use.
-MAX_CONCURRENT_INSTANCES = int(os.environ.get("CTF_MAX_CONCURRENT_INSTANCES", "20"))
+MAX_CONCURRENT_INSTANCES = int(os.environ.get("CTF_MAX_CONCURRENT_INSTANCES", "150"))
+
+# Fairness cap: how many different challenges one team can have running at
+# once, regardless of which teammate spawned each one. A team's own usage
+# never blocks another team - this is separate from MAX_CONCURRENT_INSTANCES
+# above, which is the cluster-wide total shared by everyone. Fixed number
+# rather than derived from actual team size (CTFd team size isn't fixed on
+# every instance, and computing it here would give swarm_manager a real
+# CTFd dependency it doesn't otherwise have) - pick a number that's fair
+# for your expected team size.
+MAX_INSTANCES_PER_TEAM = int(os.environ.get("CTF_MAX_INSTANCES_PER_TEAM", "3"))
 
 # Base domain challenge subdomains are served under, e.g. "chal.ctf" locally
 # or "chal.example.com" in production. The real wildcard DNS record is a
@@ -99,6 +109,13 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         raise CapacityError(
             f"cluster is at capacity ({current_count}/{MAX_CONCURRENT_INSTANCES} "
             "running instances) - try again once some instances are stopped"
+        )
+
+    team_count = len(list_instances(team_id=team_id))
+    if team_count >= MAX_INSTANCES_PER_TEAM:
+        raise CapacityError(
+            f"your team already has {team_count}/{MAX_INSTANCES_PER_TEAM} instances "
+            "running - stop one before starting another"
         )
 
     network_name = create_team_network(team_id)

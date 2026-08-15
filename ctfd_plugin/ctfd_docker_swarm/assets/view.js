@@ -62,11 +62,24 @@ function swarmStartCountdown(panel, challengeId, expiresAt) {
   swarmTimers[challengeId] = setInterval(tick, 1000);
 }
 
+function swarmShowError(panel, message) {
+  var errorEl = panel.querySelector(".swarm-error");
+  errorEl.textContent = message;
+  errorEl.classList.remove("d-none");
+}
+
+function swarmClearError(panel) {
+  var errorEl = panel.querySelector(".swarm-error");
+  errorEl.classList.add("d-none");
+}
+
 function swarmRenderInstance(panel, info) {
   var challengeId = panel.dataset.challengeId;
   var spawnBtn = panel.querySelector(".swarm-spawn-btn");
   var runningEl = panel.querySelector(".swarm-running");
   var linkEl = panel.querySelector(".swarm-link");
+
+  swarmClearError(panel);
 
   if (!info) {
     swarmStopCountdown(challengeId);
@@ -97,7 +110,11 @@ document.addEventListener("click", function (event) {
     spawnBtn.disabled = true;
     swarmRequest("/swarm/spawn/" + challengeId, "POST")
       .then(function (data) {
-        swarmRenderInstance(panel, data.instance);
+        if (data.success) {
+          swarmRenderInstance(panel, data.instance);
+        } else {
+          swarmShowError(panel, data.error || "Failed to spawn instance.");
+        }
       })
       .finally(function () {
         spawnBtn.disabled = false;

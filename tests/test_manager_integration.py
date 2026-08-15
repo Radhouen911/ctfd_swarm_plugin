@@ -200,3 +200,39 @@ def test_spawn_rejects_new_instances_past_capacity(monkeypatch):
         stop(service_a)
         stop(service_b)
         stop(service_c)
+
+
+@requires_swarm
+def test_spawn_rejects_new_instances_past_per_team_cap(monkeypatch):
+    """
+    A team hitting MAX_INSTANCES_PER_TEAM must be blocked from starting a
+    genuinely new (different-challenge) instance, but another team's usage
+    must not count against them, and re-fetching one of the team's own
+    already-running instances must still work even while at their cap.
+    """
+    monkeypatch.setattr(manager, "MAX_INSTANCES_PER_TEAM", 2)
+
+    team_a, team_b = 8201, 8202
+    service_a1 = service_name_for(1, team_a)
+    service_a2 = service_name_for(2, team_a)
+    service_a3 = service_name_for(3, team_a)
+    service_b1 = service_name_for(1, team_b)
+
+    try:
+        spawn(1, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        spawn(2, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        # team_b spawning is unaffected by team_a already being at its cap
+        spawn(1, team_b, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        with pytest.raises(CapacityError):
+            spawn(3, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+
+        # re-fetching one of team_a's existing instances must still work
+        info = spawn(1, team_a, TEST_IMAGE, container_port=80, ttl_seconds=3600)
+        assert info.service_name == service_a1
+    finally:
+        stop(service_a1)
+        stop(service_a2)
+        stop(service_a3)
+        stop(service_b1)
