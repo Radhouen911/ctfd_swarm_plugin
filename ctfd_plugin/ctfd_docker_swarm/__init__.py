@@ -1,6 +1,6 @@
 from flask import Blueprint
 
-from CTFd.plugins import register_plugin_assets_directory
+from CTFd.plugins import register_admin_plugin_menu_bar, register_plugin_assets_directory
 from CTFd.plugins.challenges import CHALLENGE_CLASSES, BaseChallenge
 from CTFd.plugins.migrations import upgrade
 
@@ -55,4 +55,5 @@ def load(app):
     CHALLENGE_CLASSES["swarm"] = SwarmChallenge
     register_plugin_assets_directory(app, base_path="/plugins/ctfd_docker_swarm/assets/")
     app.register_blueprint(swarm_bp)
+    register_admin_plugin_menu_bar(title="Swarm Instances", route="/admin/swarm")
     start_reaper()

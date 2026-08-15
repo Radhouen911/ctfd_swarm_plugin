@@ -113,7 +113,11 @@ document.addEventListener("click", function (event) {
         if (data.success) {
           swarmRenderInstance(panel, data.instance);
         } else {
-          swarmShowError(panel, data.error || "Failed to spawn instance.");
+          // CTFd's own @ratelimit decorator returns {code, message}, not
+          // our {success, error} shape - check for it explicitly so a
+          // spam-clicked spawn shows the real "too many requests" text
+          // instead of a generic fallback.
+          swarmShowError(panel, data.error || data.message || "Failed to spawn instance.");
         }
       })
       .finally(function () {
@@ -128,8 +132,12 @@ document.addEventListener("click", function (event) {
     var challengeId = panel.dataset.challengeId;
     stopBtn.disabled = true;
     swarmRequest("/swarm/stop/" + challengeId, "POST")
-      .then(function () {
-        swarmRenderInstance(panel, null);
+      .then(function (data) {
+        if (data.success) {
+          swarmRenderInstance(panel, null);
+        } else {
+          swarmShowError(panel, data.error || data.message || "Failed to stop instance.");
+        }
       })
       .finally(function () {
         stopBtn.disabled = false;

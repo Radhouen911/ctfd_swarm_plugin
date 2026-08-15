@@ -1,0 +1,43 @@
+{% extends "admin/base.html" %}
+
+{% block content %}
+<div class="jumbotron">
+	<div class="container">
+		<h1>Swarm Instances</h1>
+	</div>
+</div>
+<div class="container-fluid">
+	<table class="table table-striped">
+		<thead>
+			<tr>
+				<th>Service</th>
+				<th>Subdomain</th>
+				<th>Status</th>
+				<th>Started</th>
+				<th>Expires</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody>
+			{% for info in instances %}
+			<tr>
+				<td>{{ info.service_name }}</td>
+				<td><a href="http://{{ info.subdomain }}" target="_blank" rel="noopener">{{ info.subdomain }}</a></td>
+				<td>{{ info.status }}</td>
+				<td>{{ info.started_at | isoformat }}</td>
+				<td>{{ info.expires_at | isoformat }}</td>
+				<td>
+					<form method="POST" action="{{ url_for('ctfd_docker_swarm_routes.swarm_admin_stop', service_name=info.service_name) }}">
+						<button type="submit" class="btn btn-sm btn-danger">Stop</button>
+					</form>
+				</td>
+			</tr>
+			{% else %}
+			<tr>
+				<td colspan="6" class="text-center text-muted">No instances currently running.</td>
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
+</div>
+{% endblock %}

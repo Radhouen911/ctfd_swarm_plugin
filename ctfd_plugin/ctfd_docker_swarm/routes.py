@@ -1,13 +1,19 @@
-from flask import Blueprint, jsonify
+import functools
+from datetime import datetime, timezone
 
-from CTFd.utils.decorators import authed_only
+from flask import Blueprint, jsonify, render_template, request
+
+from CTFd.cache import cache
+from CTFd.utils.decorators import admins_only, authed_only
 from CTFd.utils.user import get_current_team, get_current_user
 
 from .models import SwarmChallengeModel
 from .swarm_manager.interface import CapacityError
-from .swarm_manager.manager import service_name_for, spawn, status, stop
+from .swarm_manager.manager import list_instances, service_name_for, spawn, status, stop
 
-swarm_bp = Blueprint("ctfd_docker_swarm_routes", __name__)
+swarm_bp = Blueprint(
+    "ctfd_docker_swarm_routes", __name__, template_folder="templates"
+)
 
 
 def _team_id_for_current_user() -> int:
@@ -21,6 +27,47 @@ def _team_id_for_current_user() -> int:
     if team is not None:
         return team.id
     return get_current_user().id
+
+
+def ratelimit_by_team(limit: int, interval: int):
+    """
+    CTFd's own CTFd.utils.decorators.ratelimit keys by IP address, which
+    is right for the pre-auth routes it's used on elsewhere in CTFd
+    (login, register - no session/team exists yet to key on there). Our
+    spawn/stop routes are authenticated, repeated in-game actions instead
+    - much closer to flag submission, which CTFd itself keys by
+    user/team, not IP. IP-keying here would mean every team behind the
+    same NAT/PAT (e.g. a university network) shares one limit, so one
+    team spam-clicking could 429 unrelated teams on the same network.
+    Keys by team_id instead, using the same Redis cache CTFd's own
+    ratelimit already relies on.
+    """
+
+    def decorator(f):
+        @functools.wraps(f)
+        def wrapped(*args, **kwargs):
+            if request.method != "POST":
+                return f(*args, **kwargs)
+
+            team_id = _team_id_for_current_user()
+            key = f"swarm_rl:{team_id}:{request.endpoint}"
+            current = cache.get(key)
+
+            if current and int(current) > limit - 1:
+                return (
+                    jsonify(
+                        success=False,
+                        error=f"Too many requests. Limit is {limit} requests in {interval} seconds.",
+                    ),
+                    429,
+                )
+
+            cache.set(key, 1 if current is None else int(current) + 1, timeout=interval)
+            return f(*args, **kwargs)
+
+        return wrapped
+
+    return decorator
 
 
 def _instance_to_dict(info):
@@ -37,6 +84,7 @@ def _instance_to_dict(info):
 
 @swarm_bp.route("/swarm/spawn/<int:challenge_id>", methods=["POST"])
 @authed_only
+@ratelimit_by_team(limit=5, interval=10)
 def swarm_spawn(challenge_id):
     challenge = SwarmChallengeModel.query.filter_by(id=challenge_id).first_or_404()
     team_id = _team_id_for_current_user()
@@ -59,6 +107,7 @@ def swarm_spawn(challenge_id):
 
 @swarm_bp.route("/swarm/stop/<int:challenge_id>", methods=["POST"])
 @authed_only
+@ratelimit_by_team(limit=5, interval=10)
 def swarm_stop(challenge_id):
     team_id = _team_id_for_current_user()
     stop(service_name_for(challenge_id, team_id))
@@ -71,3 +120,26 @@ def swarm_status(challenge_id):
     team_id = _team_id_for_current_user()
     info = status(service_name_for(challenge_id, team_id))
     return jsonify(success=True, instance=_instance_to_dict(info))
+
+
+@swarm_bp.route("/admin/swarm", methods=["GET"])
+@admins_only
+def swarm_admin_list():
+    instances = [
+        {
+            "service_name": info.service_name,
+            "subdomain": info.subdomain,
+            "status": info.status.value,
+            "started_at": datetime.fromtimestamp(info.started_at, tz=timezone.utc),
+            "expires_at": datetime.fromtimestamp(info.expires_at, tz=timezone.utc),
+        }
+        for info in list_instances()
+    ]
+    return render_template("swarm_admin.html", instances=instances)
+
+
+@swarm_bp.route("/admin/swarm/stop/<service_name>", methods=["POST"])
+@admins_only
+def swarm_admin_stop(service_name):
+    stop(service_name)
+    return jsonify(success=True)
