@@ -5,6 +5,7 @@ from CTFd.plugins.challenges import CHALLENGE_CLASSES, BaseChallenge
 from CTFd.plugins.migrations import upgrade
 
 from .models import SwarmChallengeModel
+from .reaper import start_reaper
 from .routes import swarm_bp
 
 
@@ -54,3 +55,4 @@ def load(app):
     CHALLENGE_CLASSES["swarm"] = SwarmChallenge
     register_plugin_assets_directory(app, base_path="/plugins/ctfd_docker_swarm/assets/")
     app.register_blueprint(swarm_bp)
+    start_reaper()
