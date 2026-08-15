@@ -45,7 +45,7 @@ def test_create_then_remove_single_team_network(client):
     network_name = create_team_network(team_id)
 
     assert network_name == network_name_for_team(team_id)
-    network = client.networks.get(network_name)
+    network = _get_network_with_full_attrs(client, network_name)
     assert network is not None
     assert network.attrs["Driver"] == "overlay"
     assert network.attrs["Attachable"] is True
@@ -53,6 +53,24 @@ def test_create_then_remove_single_team_network(client):
     remove_team_network_if_unused(team_id)
 
     _assert_network_eventually_gone(client, network_name)
+
+
+def _get_network_with_full_attrs(client, network_name: str, timeout: float = 10.0):
+    """
+    A network fetched immediately after creation can come back with some
+    attrs (e.g. Driver) still empty - the same read-lag seen elsewhere in
+    this project on this Docker Desktop setup, just surfacing on a
+    different field here. Retry until the field we actually need is
+    populated rather than trusting the first response.
+    """
+    deadline = time.monotonic() + timeout
+    network = client.networks.get(network_name)
+    while time.monotonic() < deadline:
+        if network.attrs.get("Driver"):
+            return network
+        time.sleep(0.5)
+        network = client.networks.get(network_name)
+    return network
 
 
 @requires_swarm

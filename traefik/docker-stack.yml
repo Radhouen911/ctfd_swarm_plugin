@@ -8,8 +8,9 @@ services:
       - "--providers.swarm.exposedByDefault=false"
       - "--providers.swarm.network=ctf-public"
       - "--entrypoints.web.address=:80"
+      - "--entrypoints.dashboard.address=:8080"
       - "--api.dashboard=true"
-      - "--api.insecure=true"
+      - "--api.insecure=false"
       - "--accesslog=true"
       - "--accesslog.format=json"
     ports:
@@ -28,7 +29,19 @@ services:
         constraints:
           - node.role == manager
       labels:
-        - "traefik.enable=false"
+        - "traefik.enable=true"
+        - "traefik.http.routers.dashboard.rule=PathPrefix(`/`)"
+        - "traefik.http.routers.dashboard.entrypoints=dashboard"
+        - "traefik.http.routers.dashboard.service=api@internal"
+        - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
+        - "traefik.http.middlewares.dashboard-auth.basicauth.users=${CTF_DASHBOARD_AUTH}"
+        # Required, confirmed by hand: without a real loadbalancer service
+        # label, this route consistently 404s (tested with 5+ second waits
+        # and repeated requests, not a rollout-timing artifact) even though
+        # the router points at the built-in api@internal service, not this
+        # dummy one. Traefik appears to need at least one concrete service
+        # attached to the router object for it to register at all.
+        - "traefik.http.services.dashboard-dummy.loadbalancer.server.port=1"
 
 networks:
   ctf-public:

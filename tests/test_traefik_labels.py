@@ -11,6 +11,7 @@ def test_build_labels_produces_expected_dict():
     assert labels == {
         "traefik.enable": "true",
         "traefik.http.routers.chal-3-team-12.rule": "Host(`team12-chal3.chal.ctf`)",
+        "traefik.http.routers.chal-3-team-12.entrypoints": "web",
         "traefik.http.services.chal-3-team-12.loadbalancer.server.port": "8000",
     }
 
