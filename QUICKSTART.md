@@ -19,7 +19,7 @@ Create `traefik/.env`:
 ```
 CTF_PUBLIC_PORT=8081
 CTF_DASHBOARD_PORT=8082
-CTF_DASHBOARD_AUTH='admin:$2y$05$jOI.b9VSE9XgMlA8pmiH5udveIX1WsJS1HMJGD4clH.LhBzyjK9cG'
+CTF_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
 ```
 
 `CTF_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:

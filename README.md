@@ -31,23 +31,31 @@ docker-compose file by hand.
   directly (spawn/status/stop/list), no CTFd needed - useful for testing
   that layer in isolation.
 - `docs/TASKS.md` breaks the work down into two phases, first the
-  networking core, then the CTFd integration on top of it.
+  networking core, then the CTFd integration on top of it, with detailed
+  notes on real bugs found and fixed along the way.
+- `QUICKSTART.md` is the actual step-by-step setup guide.
+- `.env.example` documents every deploy-time environment variable.
 
 ## Status
 
-Phase 1 (networking core): done. Local Swarm + Traefik + per-team network
-isolation + the full `spawn`/`stop`/`status`/`list_instances` implementation,
-all verified against a real cluster and covered by integration tests.
+Both phases are functionally complete and verified against a real local
+CTFd instance and Docker Swarm cluster:
 
-Phase 2 (CTFd plugin) in progress:
+- Local Swarm + Traefik + per-team network isolation, with the full
+  `spawn`/`stop`/`status`/`list_instances` implementation.
+- CTFd plugin: a `swarm` challenge type with its own admin-configurable
+  fields (`docker_image`, `container_port`, `ttl_seconds`, `cpu_limit`,
+  `mem_limit_mb`), a real Alembic migration, and player-facing Spawn/Stop
+  UI with a live countdown.
+- TTL reaper stops expired instances automatically.
+- Per-team and cluster-wide instance caps, plus rate limiting on
+  spawn/stop keyed by team (not IP, so teams sharing a network/NAT don't
+  share a rate limit).
+- Traefik dashboard behind BasicAuth, access logging, and an in-CTFd
+  admin page listing every live instance with a force-stop button.
+- Docker access goes through `docker-socket-proxy`, scoped to only the
+  API resources the plugin actually uses, not a raw socket mount.
 
-- Plugin loads in CTFd, registers a `swarm` challenge type with its own
-  config fields (`docker_image`, `container_port`, `ttl_seconds`,
-  `cpu_limit`, `mem_limit_mb`), backed by a real Alembic migration.
-- Admin create/update forms render and save these fields correctly,
-  verified through the browser against a real local CTFd instance.
-- Player-facing Spawn/Stop UI and routes are wired up, calling
-  `swarm_manager` directly.
-- Still missing: the `SwarmInstance` table for tracking which team has
-  which challenge running (separate from the challenge config table
-  above), and the TTL reaper job.
+Not done: HTTPS (Traefik + Let's Encrypt), and this has only been run on
+a single local dev machine - no real multi-server or production
+deployment yet. See `docs/TASKS.md` for the full detailed history.
