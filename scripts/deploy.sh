@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+#
+# Deploys this plugin end to end: Swarm init, the shared overlay network,
+# the Traefik stack, and wiring the plugin into an existing CTFd install
+# (plugin files, requirements.txt, docker-compose.yml's docker-proxy +
+# DOCKER_HOST). Meant to automate the exact steps in README.md's
+# Quickstart, in order, idempotently - safe to re-run.
+#
+# Usage: scripts/deploy.sh <path-to-ctfd-repo>
+#
+# Requires traefik/.env to already exist (see .env.example) - the script
+# refuses to guess deploy-time settings like the dashboard credential.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TRAEFIK_ENV="$REPO_ROOT/traefik/.env"
+TRAEFIK_STACK="$REPO_ROOT/traefik/docker-stack.yml"
+
+CTFD_DIR="${1:-}"
+
+log()  { printf '\033[1;34m[deploy]\033[0m %s\n' "$1"; }
+warn() { printf '\033[1;33m[deploy]\033[0m %s\n' "$1"; }
+die()  { printf '\033[1;31m[deploy]\033[0m %s\n' "$1" >&2; exit 1; }
+
+# --- 0. Basic argument/prereq checks -----------------------------------
+
+if [ -z "$CTFD_DIR" ]; then
+    die "Usage: $0 <path-to-ctfd-repo>  (the directory containing CTFd's own docker-compose.yml)"
+fi
+if [ ! -f "$CTFD_DIR/docker-compose.yml" ]; then
+    die "No docker-compose.yml found at $CTFD_DIR - is this really the CTFd repo root?"
+fi
+if ! command -v docker >/dev/null 2>&1; then
+    die "docker is not installed or not on PATH."
+fi
+
+# --- 1. Swarm mode --------------------------------------------------------
+
+log "Checking Docker Swarm mode..."
+SWARM_STATE="$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || echo "unknown")"
+if [ "$SWARM_STATE" != "active" ]; then
+    log "Swarm mode is not active (state: $SWARM_STATE). Running 'docker swarm init'..."
+    docker swarm init
+else
+    log "Swarm mode already active."
+fi
+
+# --- 2. Shared overlay network ---------------------------------------------
+
+log "Checking for the ctf-public overlay network..."
+if docker network inspect ctf-public >/dev/null 2>&1; then
+    log "ctf-public already exists."
+else
+    log "Creating ctf-public..."
+    docker network create --driver overlay --attachable ctf-public
+fi
+
+# --- 3. Require a real traefik/.env ----------------------------------------
+
+if [ ! -f "$TRAEFIK_ENV" ]; then
+    die "$TRAEFIK_ENV does not exist. Copy .env.example's Traefik variables into traefik/.env and set a real CTF_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
+fi
+
+# --- 4. Ensure yq is available (needed to safely patch CTFd's compose file) -
+
+if ! command -v yq >/dev/null 2>&1; then
+    log "yq not found, downloading a local static binary to $SCRIPT_DIR/yq..."
+    YQ_BIN="$SCRIPT_DIR/yq"
+    UNAME_S="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    UNAME_M="$(uname -m)"
+    case "$UNAME_M" in
+        x86_64) YQ_ARCH="amd64" ;;
+        aarch64|arm64) YQ_ARCH="arm64" ;;
+        *) die "Unsupported architecture for auto-downloading yq: $UNAME_M. Install yq manually and re-run." ;;
+    esac
+    curl -sSL -o "$YQ_BIN" "https://github.com/mikefarah/yq/releases/latest/download/yq_${UNAME_S}_${YQ_ARCH}"
+    chmod +x "$YQ_BIN"
+    YQ="$YQ_BIN"
+else
+    YQ="$(command -v yq)"
+fi
+
+# --- 5. Deploy the Traefik stack --------------------------------------------
+
+log "Deploying the Traefik stack..."
+set -a
+# shellcheck disable=SC1090
+source "$TRAEFIK_ENV"
+set +a
+docker stack deploy -c "$TRAEFIK_STACK" ctf
+
+log "Waiting for Traefik to converge..."
+DEADLINE=$((SECONDS + 60))
+while [ $SECONDS -lt $DEADLINE ]; do
+    REPLICAS="$(docker service ls --filter name=ctf_traefik --format '{{.Replicas}}' 2>/dev/null || echo "")"
+    if [ "$REPLICAS" = "1/1" ]; then
+        log "Traefik is up (1/1 replicas)."
+        break
+    fi
+    sleep 2
+done
+if [ "$REPLICAS" != "1/1" ]; then
+    warn "Traefik did not report 1/1 replicas within 60s (last seen: '$REPLICAS'). Check 'docker service ps ctf_traefik' and 'docker service logs ctf_traefik'."
+fi
+
+# --- 6. Copy the plugin into CTFd -------------------------------------------
+
+PLUGIN_SRC="$REPO_ROOT/ctfd_plugin/ctfd_docker_swarm"
+PLUGIN_DEST="$CTFD_DIR/CTFd/plugins/ctfd_docker_swarm"
+
+if [ -d "$PLUGIN_DEST" ]; then
+    warn "$PLUGIN_DEST already exists - not overwriting automatically."
+    warn "If you're redeploying an update, remove it first: rm -rf '$PLUGIN_DEST'"
+else
+    log "Copying plugin into $PLUGIN_DEST..."
+    cp -r "$PLUGIN_SRC" "$PLUGIN_DEST"
+fi
+
+# --- 7. Patch CTFd's requirements.txt ---------------------------------------
+
+REQ_FILE="$CTFD_DIR/requirements.txt"
+if [ ! -f "$REQ_FILE" ]; then
+    warn "No requirements.txt found at $REQ_FILE - skipping dependency check. Add 'docker' and 'APScheduler==3.10.4' manually."
+else
+    log "Checking CTFd's requirements.txt for 'docker' and 'APScheduler'..."
+    CHANGED=0
+    if ! grep -qiE '^docker(\b|=)' "$REQ_FILE"; then
+        echo "docker" >> "$REQ_FILE"
+        log "  added: docker"
+        CHANGED=1
+    fi
+    if ! grep -qiE '^apscheduler(\b|=)' "$REQ_FILE"; then
+        echo "APScheduler==3.10.4" >> "$REQ_FILE"
+        log "  added: APScheduler==3.10.4"
+        CHANGED=1
+    fi
+    [ "$CHANGED" -eq 0 ] && log "  both already present."
+fi
+
+# --- 8. Patch CTFd's docker-compose.yml -------------------------------------
+
+COMPOSE_FILE="$CTFD_DIR/docker-compose.yml"
+log "Backing up $COMPOSE_FILE to docker-compose.yml.bak..."
+cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak"
+
+if [ "$("$YQ" e '.services.docker-proxy // "MISSING"' "$COMPOSE_FILE")" = "MISSING" ]; then
+    log "Adding docker-proxy service to docker-compose.yml..."
+    "$YQ" -i '
+      .services.docker-proxy.image = "tecnativa/docker-socket-proxy:latest" |
+      .services.docker-proxy.environment = ["SERVICES=1","TASKS=1","NETWORKS=1","SWARM=0","CONTAINERS=0","IMAGES=0","VOLUMES=0","EXEC=0","POST=1"] |
+      .services.docker-proxy.volumes = ["/var/run/docker.sock:/var/run/docker.sock:ro"] |
+      .services.docker-proxy.networks.internal = {}
+    ' "$COMPOSE_FILE"
+else
+    log "docker-proxy service already present, leaving it as-is."
+fi
+
+if "$YQ" e '.services.ctfd.environment' "$COMPOSE_FILE" | grep -q "DOCKER_HOST"; then
+    log "DOCKER_HOST already set on the ctfd service, leaving it as-is."
+else
+    log "Adding DOCKER_HOST to the ctfd service's environment..."
+    "$YQ" -i '.services.ctfd.environment += ["DOCKER_HOST=tcp://docker-proxy:2375"]' "$COMPOSE_FILE"
+fi
+
+warn "docker-compose.yml was patched. Review the diff before continuing:"
+diff -u "$COMPOSE_FILE.bak" "$COMPOSE_FILE" || true
+
+# --- 9. Rebuild and restart CTFd --------------------------------------------
+
+read -r -p "$(printf '\033[1;33m[deploy]\033[0m Rebuild and restart CTFd now with these changes? [y/N] ')" CONFIRM
+if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then
+    log "Running 'docker compose up -d --build ctfd' in $CTFD_DIR..."
+    (cd "$CTFD_DIR" && docker compose up -d --build ctfd)
+else
+    warn "Skipped. Run this yourself when ready:"
+    warn "  (cd '$CTFD_DIR' && docker compose up -d --build ctfd)"
+fi
+
+# --- 10. Smoke test + summary -----------------------------------------------
+
+PUBLIC_PORT="${CTF_PUBLIC_PORT:-80}"
+DASHBOARD_PORT="${CTF_DASHBOARD_PORT:-8080}"
+
+log "Smoke-testing Traefik on port $PUBLIC_PORT..."
+if curl -s -o /dev/null -m 5 "http://localhost:$PUBLIC_PORT/"; then
+    log "Traefik responded."
+else
+    warn "Traefik did not respond on port $PUBLIC_PORT within 5s - check 'docker service logs ctf_traefik'."
+fi
+
+echo
+log "Done."
+log "Traefik dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
+log "Challenge traffic:  http://localhost:$PUBLIC_PORT/  (and HTTPS on \$CTF_PUBLIC_HTTPS_PORT if certs are configured)"
+log "Next: create a challenge in CTFd's admin panel with type 'swarm'."

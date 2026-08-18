@@ -30,6 +30,7 @@ docker-compose file by hand.
 - `scripts/manual_test.py` is a CLI harness that drives `swarm_manager`
   directly (spawn/status/stop/list), no CTFd needed - useful for testing
   that layer in isolation.
+- `scripts/deploy.sh` automates the Quickstart below end to end.
 - `docs/TASKS.md` breaks the work down into two phases, first the
   networking core, then the CTFd integration on top of it, with detailed
   notes on real bugs found and fixed along the way.
@@ -68,6 +69,16 @@ full detailed history.
 
 - Docker Desktop, Swarm mode enabled.
 - A running CTFd install (own `docker-compose.yml`), separate from this repo.
+
+### Automated deploy
+
+`scripts/deploy.sh` runs the steps below for you: Swarm init, the shared network, the Traefik stack, copying the plugin into CTFd, and patching CTFd's `requirements.txt` and `docker-compose.yml`. It backs up `docker-compose.yml` first and asks for confirmation before rebuilding/restarting CTFd. Requires `traefik/.env` to already exist first (see step 2 for what to put in it).
+
+```
+scripts/deploy.sh <path-to-ctfd-repo>
+```
+
+The manual steps below are exactly what it automates, useful if you want to do any of it by hand or something needs adjusting.
 
 ### 1. Init Swarm and the shared network
 
