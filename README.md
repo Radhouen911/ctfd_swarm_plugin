@@ -54,10 +54,13 @@ CTFd instance and Docker Swarm cluster:
   admin page listing every live instance with a force-stop button.
 - Docker access goes through `docker-socket-proxy`, scoped to only the
   API resources the plugin actually uses, not a raw socket mount.
+- HTTPS for challenge subdomains, using your own wildcard cert (no ACME
+  automation - Traefik just loads and serves it), with plain HTTP
+  redirecting to HTTPS automatically.
 
-Not done: HTTPS (Traefik + Let's Encrypt), and this has only been run on
-a single local dev machine - no real multi-server or production
-deployment yet. See `docs/TASKS.md` for the full detailed history.
+This has only been run on a single local dev machine so far - no real
+multi-server or production deployment yet. See `docs/TASKS.md` for the
+full detailed history.
 
 ## Quickstart
 
@@ -75,12 +78,16 @@ docker network create --driver overlay --attachable ctf-public
 
 ### 2. Deploy Traefik
 
+If you have a real wildcard cert, put `wildcard.crt` and `wildcard.key` in a directory on the server, e.g. `/etc/ctf-certs`. This is optional for local dev - without it, challenges are still reachable over plain HTTP, just not HTTPS.
+
 Create `traefik/.env`:
 
 ```
 CTF_PUBLIC_PORT=8081
+CTF_PUBLIC_HTTPS_PORT=8444
 CTF_DASHBOARD_PORT=8082
 CTF_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
+CTF_CERTS_DIR=/etc/ctf-certs
 ```
 
 `CTF_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:
@@ -96,7 +103,13 @@ set -a; source traefik/.env; set +a
 docker stack deploy -c traefik/docker-stack.yml ctf
 ```
 
-Challenge traffic goes through `CTF_PUBLIC_PORT`. The dashboard is on `CTF_DASHBOARD_PORT`, behind login.
+Challenge traffic goes through `CTF_PUBLIC_PORT` (HTTP, redirects to HTTPS) and `CTF_PUBLIC_HTTPS_PORT` (HTTPS). The dashboard is on `CTF_DASHBOARD_PORT`, behind login.
+
+If you replace the cert files later (renewal), Traefik's file watcher does not always pick up the change reliably - force it to reload:
+
+```
+docker service update --force ctf_traefik
+```
 
 ### 3. Wire the plugin into CTFd
 
@@ -158,7 +171,9 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | Variable | What it does |
 |---|---|
 | `CTF_BASE_DOMAIN` | Domain challenge subdomains live under, e.g. `chal.ctf`. |
-| `CTF_PUBLIC_PORT` | Host port for challenge traffic. |
+| `CTF_PUBLIC_PORT` | Host port for challenge traffic (HTTP, redirects to HTTPS). |
+| `CTF_PUBLIC_HTTPS_PORT` | Host port for challenge traffic (HTTPS). |
+| `CTF_CERTS_DIR` | Host directory holding `wildcard.crt`/`wildcard.key` for HTTPS. |
 | `CTF_DASHBOARD_PORT` | Host port for the Traefik dashboard. |
 | `CTF_DASHBOARD_AUTH` | Dashboard login, htpasswd/bcrypt format. |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. |

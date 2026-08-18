@@ -7,3 +7,7 @@ venv/
 .DS_Store
 .pytest_cache/
 .hypothesis/
+traefik/certs/
+*.crt
+*.key
+*.pem
