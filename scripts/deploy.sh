@@ -164,6 +164,16 @@ else
     "$YQ" -i '.services.ctfd.environment += ["DOCKER_HOST=tcp://docker-proxy:2375"]' "$COMPOSE_FILE"
 fi
 
+# ctfd must actually share a network with docker-proxy or "docker-proxy"
+# won't resolve as a hostname at all (DOCKER_HOST alone is not enough) -
+# same "internal" network docker-proxy was just put on above.
+if [ "$("$YQ" e '.services.ctfd.networks.internal // "MISSING"' "$COMPOSE_FILE")" = "MISSING" ]; then
+    log "Adding the ctfd service to the internal network..."
+    "$YQ" -i '.services.ctfd.networks.internal = {}' "$COMPOSE_FILE"
+else
+    log "ctfd service already on the internal network, leaving it as-is."
+fi
+
 warn "docker-compose.yml was patched. Review the diff before continuing:"
 diff -u "$COMPOSE_FILE.bak" "$COMPOSE_FILE" || true
 
@@ -171,11 +181,19 @@ diff -u "$COMPOSE_FILE.bak" "$COMPOSE_FILE" || true
 
 read -r -p "$(printf '\033[1;33m[deploy]\033[0m Rebuild and restart CTFd now with these changes? [y/N] ')" CONFIRM
 if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then
+    # docker-proxy is a newly added service the first time this runs -
+    # 'docker compose up -d --build ctfd' only touches the named service,
+    # it will not start docker-proxy on its own even though it's now in
+    # the compose file. Bring it up explicitly first (no --build needed,
+    # it's a plain upstream image), then rebuild ctfd so it can actually
+    # resolve "docker-proxy" as a hostname.
+    log "Starting docker-proxy in $CTFD_DIR..."
+    (cd "$CTFD_DIR" && docker compose up -d docker-proxy)
     log "Running 'docker compose up -d --build ctfd' in $CTFD_DIR..."
     (cd "$CTFD_DIR" && docker compose up -d --build ctfd)
 else
     warn "Skipped. Run this yourself when ready:"
-    warn "  (cd '$CTFD_DIR' && docker compose up -d --build ctfd)"
+    warn "  (cd '$CTFD_DIR' && docker compose up -d docker-proxy && docker compose up -d --build ctfd)"
 fi
 
 # --- 10. Smoke test + summary -----------------------------------------------
