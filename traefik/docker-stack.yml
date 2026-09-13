@@ -26,7 +26,7 @@ services:
         published: ${CTF_PUBLIC_HTTPS_PORT:-443}
         mode: host
       - target: 8080
-        published: ${CTF_DASHBOARD_PORT:-8080}
+        published: ${CTF_TRAEFIK_DASHBOARD_PORT:-8080}
         mode: host
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock:ro"
@@ -44,7 +44,7 @@ services:
         - "traefik.http.routers.dashboard.entrypoints=dashboard"
         - "traefik.http.routers.dashboard.service=api@internal"
         - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
-        - "traefik.http.middlewares.dashboard-auth.basicauth.users=${CTF_DASHBOARD_AUTH}"
+        - "traefik.http.middlewares.dashboard-auth.basicauth.users=${CTF_TRAEFIK_DASHBOARD_AUTH}"
         # Required, confirmed by hand: without a real loadbalancer service
         # label, this route consistently 404s (tested with 5+ second waits
         # and repeated requests, not a rollout-timing artifact) even though

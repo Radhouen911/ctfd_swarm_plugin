@@ -9,7 +9,7 @@
 # Usage: scripts/deploy.sh <path-to-ctfd-repo>
 #
 # Requires traefik/.env to already exist (see .env.example) - the script
-# refuses to guess deploy-time settings like the dashboard credential.
+# refuses to guess deploy-time settings like Traefik's dashboard credential.
 
 set -euo pipefail
 
@@ -60,7 +60,7 @@ fi
 # --- 3. Require a real traefik/.env ----------------------------------------
 
 if [ ! -f "$TRAEFIK_ENV" ]; then
-    die "$TRAEFIK_ENV does not exist. Copy .env.example's Traefik variables into traefik/.env and set a real CTF_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
+    die "$TRAEFIK_ENV does not exist. Copy .env.example's Traefik variables into traefik/.env and set a real CTF_TRAEFIK_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
 fi
 
 # --- 4. Ensure yq is available (needed to safely patch CTFd's compose file) -
@@ -199,7 +199,7 @@ fi
 # --- 10. Smoke test + summary -----------------------------------------------
 
 PUBLIC_PORT="${CTF_PUBLIC_PORT:-80}"
-DASHBOARD_PORT="${CTF_DASHBOARD_PORT:-8080}"
+DASHBOARD_PORT="${CTF_TRAEFIK_DASHBOARD_PORT:-8080}"
 
 log "Smoke-testing Traefik on port $PUBLIC_PORT..."
 if curl -s -o /dev/null -m 5 "http://localhost:$PUBLIC_PORT/"; then
@@ -210,6 +210,6 @@ fi
 
 echo
 log "Done."
-log "Traefik dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
+log "Traefik's dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
 log "Challenge traffic:  http://localhost:$PUBLIC_PORT/  (and HTTPS on \$CTF_PUBLIC_HTTPS_PORT if certs are configured)"
 log "Next: create a challenge in CTFd's admin panel with type 'swarm'."

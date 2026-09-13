@@ -96,12 +96,12 @@ Create `traefik/.env`:
 ```
 CTF_PUBLIC_PORT=8081
 CTF_PUBLIC_HTTPS_PORT=8444
-CTF_DASHBOARD_PORT=8082
-CTF_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
+CTF_TRAEFIK_DASHBOARD_PORT=8082
+CTF_TRAEFIK_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
 CTF_CERTS_DIR=/etc/ctf-certs
 ```
 
-`CTF_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:
+`CTF_TRAEFIK_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:
 
 ```
 docker run --rm httpd:alpine htpasswd -nbB <user> <password>
@@ -114,7 +114,7 @@ set -a; source traefik/.env; set +a
 docker stack deploy -c traefik/docker-stack.yml ctf
 ```
 
-Challenge traffic goes through `CTF_PUBLIC_PORT` (HTTP, redirects to HTTPS) and `CTF_PUBLIC_HTTPS_PORT` (HTTPS). The dashboard is on `CTF_DASHBOARD_PORT`, behind login.
+Challenge traffic goes through `CTF_PUBLIC_PORT` (HTTP, redirects to HTTPS) and `CTF_PUBLIC_HTTPS_PORT` (HTTPS). Traefik's own dashboard (not CTFd's admin panel) is on `CTF_TRAEFIK_DASHBOARD_PORT`, behind login.
 
 If you replace the cert files later (renewal), Traefik's file watcher does not always pick up the change reliably - force it to reload:
 
@@ -185,8 +185,8 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_PUBLIC_PORT` | Host port for challenge traffic (HTTP, redirects to HTTPS). |
 | `CTF_PUBLIC_HTTPS_PORT` | Host port for challenge traffic (HTTPS). |
 | `CTF_CERTS_DIR` | Host directory holding `wildcard.crt`/`wildcard.key` for HTTPS. |
-| `CTF_DASHBOARD_PORT` | Host port for the Traefik dashboard. |
-| `CTF_DASHBOARD_AUTH` | Dashboard login, htpasswd/bcrypt format. |
+| `CTF_TRAEFIK_DASHBOARD_PORT` | Host port for Traefik's own dashboard (not CTFd's admin panel). |
+| `CTF_TRAEFIK_DASHBOARD_AUTH` | Traefik dashboard login, htpasswd/bcrypt format. |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. |
 
 See `.env.example` for details and defaults on each.
