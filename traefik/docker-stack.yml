@@ -30,7 +30,6 @@ services:
         mode: host
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock:ro"
-      - "${CTF_CERTS_DIR:-./certs}:/certs:ro"
       - "./dynamic:/etc/traefik/dynamic:ro"
     networks:
       - ctf-public

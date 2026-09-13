@@ -89,7 +89,19 @@ set -a
 # shellcheck disable=SC1090
 source "$TRAEFIK_ENV"
 set +a
-docker stack deploy -c "$TRAEFIK_STACK" ctf
+
+STACK_ARGS=(-c "$TRAEFIK_STACK")
+if [ -n "${CTF_CERTS_DIR:-}" ]; then
+    if [ -d "$CTF_CERTS_DIR" ]; then
+        log "CTF_CERTS_DIR is set ($CTF_CERTS_DIR) - including the certs mount."
+        STACK_ARGS+=(-c "$REPO_ROOT/traefik/docker-stack.certs.yml")
+    else
+        die "CTF_CERTS_DIR is set to '$CTF_CERTS_DIR' but that directory does not exist. Create it (with wildcard.crt/wildcard.key inside) or unset CTF_CERTS_DIR to deploy without HTTPS certs."
+    fi
+else
+    log "CTF_CERTS_DIR is not set - deploying without a certs mount (Traefik will use its own self-signed fallback cert)."
+fi
+docker stack deploy "${STACK_ARGS[@]}" ctf
 
 log "Waiting for Traefik to converge..."
 DEADLINE=$((SECONDS + 60))

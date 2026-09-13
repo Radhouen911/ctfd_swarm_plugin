@@ -89,8 +89,6 @@ docker network create --driver overlay --attachable ctf-public
 
 ### 2. Deploy Traefik
 
-If you have a real wildcard cert, put `wildcard.crt` and `wildcard.key` in a directory on the server, e.g. `/etc/ctf-certs`. This is optional for local dev - without it, challenges are still reachable over plain HTTP, just not HTTPS.
-
 Create `traefik/.env`:
 
 ```
@@ -98,7 +96,6 @@ CTF_PUBLIC_PORT=8081
 CTF_PUBLIC_HTTPS_PORT=8444
 CTF_TRAEFIK_DASHBOARD_PORT=8082
 CTF_TRAEFIK_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
-CTF_CERTS_DIR=/etc/ctf-certs
 ```
 
 `CTF_TRAEFIK_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:
@@ -113,6 +110,17 @@ Deploy (this file is not auto-loaded, source it first):
 set -a; source traefik/.env; set +a
 docker stack deploy -c traefik/docker-stack.yml ctf
 ```
+
+This works without any cert setup - Traefik serves HTTP/HTTPS using its own self-signed fallback cert. `scripts/deploy.sh` does the same thing under the hood.
+
+**If you have a real wildcard cert**, put `wildcard.crt` and `wildcard.key` in a directory on the server, e.g. `/etc/ctf-certs`, add `CTF_CERTS_DIR=/etc/ctf-certs` to `traefik/.env`, and deploy with the certs override too:
+
+```
+set -a; source traefik/.env; set +a
+docker stack deploy -c traefik/docker-stack.yml -c traefik/docker-stack.certs.yml ctf
+```
+
+Do not set `CTF_CERTS_DIR` unless that directory actually exists - Docker Swarm refuses to start the container at all if a bind-mount source path is missing (confirmed the hard way: it fails every single restart attempt with `bind source path does not exist`, not a one-off warning). `scripts/deploy.sh` checks this for you and refuses to deploy with a clear error instead of hitting that failure loop.
 
 Challenge traffic goes through `CTF_PUBLIC_PORT` (HTTP, redirects to HTTPS) and `CTF_PUBLIC_HTTPS_PORT` (HTTPS). Traefik's own dashboard (not CTFd's admin panel) is on `CTF_TRAEFIK_DASHBOARD_PORT`, behind login.
 
