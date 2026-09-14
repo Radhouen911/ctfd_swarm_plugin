@@ -1,4 +1,5 @@
 import functools
+import os
 from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, render_template, request
@@ -14,6 +15,13 @@ from .swarm_manager.manager import list_instances, service_name_for, spawn, stat
 swarm_bp = Blueprint(
     "ctfd_docker_swarm_routes", __name__, template_folder="templates"
 )
+
+# Host port Traefik's "web" entrypoint is published on - challenge links
+# need this appended since it's very often not 80 (e.g. 8080 here, since
+# 80 wasn't open in the security group and Cloudflare doesn't proxy every
+# port anyway - confirmed by hand, 8081 timed out through Cloudflare while
+# 8080 worked). Must match traefik/.env's CTF_PUBLIC_PORT.
+CHALLENGE_PORT = os.environ.get("CTF_PUBLIC_PORT", "80")
 
 
 def _team_id_for_current_user() -> int:
@@ -76,6 +84,7 @@ def _instance_to_dict(info):
     return {
         "service_name": info.service_name,
         "subdomain": info.subdomain,
+        "port": CHALLENGE_PORT,
         "status": info.status.value,
         "started_at": info.started_at,
         "expires_at": info.expires_at,
@@ -129,6 +138,7 @@ def swarm_admin_list():
         {
             "service_name": info.service_name,
             "subdomain": info.subdomain,
+            "port": CHALLENGE_PORT,
             "status": info.status.value,
             "started_at": datetime.fromtimestamp(info.started_at, tz=timezone.utc),
             "expires_at": datetime.fromtimestamp(info.expires_at, tz=timezone.utc),

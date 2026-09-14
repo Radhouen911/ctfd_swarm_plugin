@@ -90,8 +90,9 @@ function swarmRenderInstance(panel, info) {
 
   spawnBtn.classList.add("d-none");
   runningEl.classList.remove("d-none");
-  linkEl.href = "http://" + info.subdomain;
-  linkEl.textContent = info.subdomain;
+  var portSuffix = info.port && info.port !== "80" ? ":" + info.port : "";
+  linkEl.href = "http://" + info.subdomain + portSuffix + "/";
+  linkEl.textContent = info.subdomain + portSuffix;
   swarmStartCountdown(panel, challengeId, info.expires_at);
 }
 
