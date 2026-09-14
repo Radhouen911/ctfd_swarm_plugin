@@ -1,0 +1,17 @@
+# Optional overlay on top of docker-stack.ssl.yml, adding the wildcard
+# cert mount. Only include this file (via a second `-c`) when
+# CTF_CERTS_DIR is actually set to a real directory containing
+# wildcard.crt/wildcard.key - see traefik/dynamic/tls.yml.
+#
+#   docker stack deploy -c docker-stack.ssl.yml -c docker-stack.certs.yml ctf
+#
+# Do not set CTF_CERTS_DIR unless that directory actually exists - Docker
+# Swarm refuses to start the container at all if a bind-mount source path
+# is missing (confirmed the hard way - it fails every restart attempt
+# with "bind source path does not exist", not a one-off warning).
+version: "3.8"
+
+services:
+  traefik:
+    volumes:
+      - "${CTF_CERTS_DIR}:/certs:ro"

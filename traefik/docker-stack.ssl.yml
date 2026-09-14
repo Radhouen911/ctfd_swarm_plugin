@@ -1,0 +1,74 @@
+version: "3.8"
+
+# Alternate stack file with HTTPS enabled for challenge subdomains.
+# Deploy this INSTEAD of docker-stack.yml, not alongside it - both
+# define the same "traefik" service, so pick one:
+#
+#   docker stack deploy -c traefik/docker-stack.ssl.yml ctf
+#
+# Requires:
+# - CTF_PUBLIC_HTTPS_PORT set in traefik/.env, pointed at a port that is
+#   BOTH open in your security group AND one of Cloudflare's supported
+#   HTTPS proxy ports (443, 2053, 2083, 2087, 2096, 8443) if you're behind
+#   Cloudflare - 8443 is the natural pick since real 443 is usually taken
+#   by something else on the host (e.g. CTFd's own nginx).
+# - CTF_CERTS_DIR set in traefik/.env, pointing at a directory containing
+#   wildcard.crt and wildcard.key for *.<your base domain>. See
+#   traefik/dynamic/tls.yml for exactly how these are referenced.
+#
+# To go back to HTTP-only, redeploy docker-stack.yml instead - Swarm will
+# replace this service definition with that one.
+
+services:
+  traefik:
+    image: traefik:v3.6
+    command:
+      - "--providers.swarm=true"
+      - "--providers.swarm.exposedByDefault=false"
+      - "--providers.swarm.network=ctf-public"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.dashboard.address=:8080"
+      - "--api.dashboard=true"
+      - "--api.insecure=false"
+      - "--accesslog=true"
+      - "--accesslog.format=json"
+    ports:
+      - target: 80
+        published: ${CTF_PUBLIC_PORT:-80}
+        mode: host
+      - target: 443
+        published: ${CTF_PUBLIC_HTTPS_PORT:-8443}
+        mode: host
+      - target: 8080
+        published: ${CTF_TRAEFIK_DASHBOARD_PORT:-8080}
+        mode: host
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      - "./dynamic:/etc/traefik/dynamic:ro"
+    networks:
+      - ctf-public
+    deploy:
+      placement:
+        constraints:
+          - node.role == manager
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.dashboard.rule=PathPrefix(`/`)"
+        - "traefik.http.routers.dashboard.entrypoints=dashboard"
+        - "traefik.http.routers.dashboard.service=api@internal"
+        - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
+        - "traefik.http.middlewares.dashboard-auth.basicauth.users=${CTF_TRAEFIK_DASHBOARD_AUTH}"
+        # Required, confirmed by hand: without a real loadbalancer service
+        # label, this route consistently 404s (tested with 5+ second waits
+        # and repeated requests, not a rollout-timing artifact) even though
+        # the router points at the built-in api@internal service, not this
+        # dummy one. Traefik appears to need at least one concrete service
+        # attached to the router object for it to register at all.
+        - "traefik.http.services.dashboard-dummy.loadbalancer.server.port=1"
+
+networks:
+  ctf-public:
+    external: true
