@@ -90,18 +90,7 @@ set -a
 source "$TRAEFIK_ENV"
 set +a
 
-STACK_ARGS=(-c "$TRAEFIK_STACK")
-if [ -n "${CTF_CERTS_DIR:-}" ]; then
-    if [ -d "$CTF_CERTS_DIR" ]; then
-        log "CTF_CERTS_DIR is set ($CTF_CERTS_DIR) - including the certs mount."
-        STACK_ARGS+=(-c "$REPO_ROOT/traefik/docker-stack.certs.yml")
-    else
-        die "CTF_CERTS_DIR is set to '$CTF_CERTS_DIR' but that directory does not exist. Create it (with wildcard.crt/wildcard.key inside) or unset CTF_CERTS_DIR to deploy without HTTPS certs."
-    fi
-else
-    log "CTF_CERTS_DIR is not set - deploying without a certs mount (Traefik will use its own self-signed fallback cert)."
-fi
-docker stack deploy "${STACK_ARGS[@]}" ctf
+docker stack deploy -c "$TRAEFIK_STACK" ctf
 
 log "Waiting for Traefik to converge..."
 DEADLINE=$((SECONDS + 60))
@@ -223,5 +212,5 @@ fi
 echo
 log "Done."
 log "Traefik's dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
-log "Challenge traffic:  http://localhost:$PUBLIC_PORT/  (and HTTPS on \$CTF_PUBLIC_HTTPS_PORT if certs are configured)"
+log "Challenge traffic:  http://localhost:$PUBLIC_PORT/"
 log "Next: create a challenge in CTFd's admin panel with type 'swarm'."

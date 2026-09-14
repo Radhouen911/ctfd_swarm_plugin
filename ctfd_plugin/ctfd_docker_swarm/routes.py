@@ -17,10 +17,8 @@ swarm_bp = Blueprint(
 )
 
 # Host port Traefik's "web" entrypoint is published on - challenge links
-# need this appended since it's very often not 80 (e.g. 8080 here, since
-# 80 wasn't open in the security group and Cloudflare doesn't proxy every
-# port anyway - confirmed by hand, 8081 timed out through Cloudflare while
-# 8080 worked). Must match traefik/.env's CTF_PUBLIC_PORT.
+# need this appended since it's often not 80. Must match traefik/.env's
+# CTF_PUBLIC_PORT.
 CHALLENGE_PORT = os.environ.get("CTF_PUBLIC_PORT", "80")
 
 
