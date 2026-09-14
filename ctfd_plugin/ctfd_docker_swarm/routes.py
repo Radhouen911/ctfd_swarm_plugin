@@ -16,10 +16,19 @@ swarm_bp = Blueprint(
     "ctfd_docker_swarm_routes", __name__, template_folder="templates"
 )
 
-# Host port Traefik's "web" entrypoint is published on - challenge links
-# need this appended since it's often not 80. Must match traefik/.env's
-# CTF_PUBLIC_PORT.
-CHALLENGE_PORT = os.environ.get("CTF_PUBLIC_PORT", "80")
+# Whether challenge links should point at Traefik's websecure entrypoint
+# (https, CTF_PUBLIC_HTTPS_PORT) instead of web (http, CTF_PUBLIC_PORT).
+# Must be "true" only when Traefik is actually deployed with
+# docker-stack.ssl.yml - see traefik_labels.py's HTTPS_ENABLED, which
+# this must stay in sync with (both are read from the same env var on
+# CTFd's own docker-compose.yml).
+HTTPS_ENABLED = os.environ.get("CTF_HTTPS_ENABLED", "false").lower() == "true"
+CHALLENGE_SCHEME = "https" if HTTPS_ENABLED else "http"
+CHALLENGE_PORT = (
+    os.environ.get("CTF_PUBLIC_HTTPS_PORT", "443")
+    if HTTPS_ENABLED
+    else os.environ.get("CTF_PUBLIC_PORT", "80")
+)
 
 
 def _team_id_for_current_user() -> int:
@@ -82,6 +91,7 @@ def _instance_to_dict(info):
     return {
         "service_name": info.service_name,
         "subdomain": info.subdomain,
+        "scheme": CHALLENGE_SCHEME,
         "port": CHALLENGE_PORT,
         "status": info.status.value,
         "started_at": info.started_at,
@@ -136,6 +146,7 @@ def swarm_admin_list():
         {
             "service_name": info.service_name,
             "subdomain": info.subdomain,
+            "scheme": CHALLENGE_SCHEME,
             "port": CHALLENGE_PORT,
             "status": info.status.value,
             "started_at": datetime.fromtimestamp(info.started_at, tz=timezone.utc),
