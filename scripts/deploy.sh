@@ -17,6 +17,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TRAEFIK_ENV="$REPO_ROOT/traefik/.env"
 TRAEFIK_STACK="$REPO_ROOT/traefik/docker-stack.yml"
+TRAEFIK_STACK_SSL="$REPO_ROOT/traefik/docker-stack.ssl.yml"
+TRAEFIK_STACK_CERTS="$REPO_ROOT/traefik/docker-stack.certs.yml"
 
 CTFD_DIR="${1:-}"
 
@@ -63,6 +65,24 @@ if [ ! -f "$TRAEFIK_ENV" ]; then
     die "$TRAEFIK_ENV does not exist. Copy .env.example's Traefik variables into traefik/.env and set a real CTF_TRAEFIK_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
 fi
 
+# --- 3b. HTTPS or HTTP only? -------------------------------------------------
+
+HTTPS_ENABLED=false
+read -r -p "$(printf '\033[1;33m[deploy]\033[0m Do you have a working HTTPS port and a real wildcard cert ready? [y/N] ')" HTTPS_CONFIRM
+if [[ "$HTTPS_CONFIRM" =~ ^[Yy]$ ]]; then
+    HTTPS_ENABLED=true
+    log "Will deploy docker-stack.ssl.yml. This needs, in traefik/.env:"
+    log "  CTF_PUBLIC_HTTPS_PORT - a port open in your firewall/security group,"
+    log "    and (if behind Cloudflare) one of its supported HTTPS proxy ports"
+    log "    (443, 2053, 2083, 2087, 2096, 8443) - real 443 is often already"
+    log "    taken by something else on the host."
+    log "  CTF_CERTS_DIR - a directory that already contains wildcard.crt and"
+    log "    wildcard.key for your base domain."
+else
+    log "Will deploy docker-stack.yml (HTTP only). You can switch to HTTPS later -"
+    log "see docker-stack.ssl.yml and CTF_HTTPS_ENABLED in .env.example."
+fi
+
 # --- 4. Ensure yq is available (needed to safely patch CTFd's compose file) -
 
 if ! command -v yq >/dev/null 2>&1; then
@@ -84,13 +104,27 @@ fi
 
 # --- 5. Deploy the Traefik stack --------------------------------------------
 
-log "Deploying the Traefik stack..."
 set -a
 # shellcheck disable=SC1090
 source "$TRAEFIK_ENV"
 set +a
 
-docker stack deploy -c "$TRAEFIK_STACK" ctf
+if [ "$HTTPS_ENABLED" = true ]; then
+    if [ -z "${CTF_CERTS_DIR:-}" ]; then
+        die "HTTPS was requested but CTF_CERTS_DIR is not set in traefik/.env."
+    fi
+    if [ ! -d "$CTF_CERTS_DIR" ]; then
+        die "CTF_CERTS_DIR is set to '$CTF_CERTS_DIR' but that directory does not exist. Create it (with wildcard.crt/wildcard.key inside) before deploying."
+    fi
+    if [ -z "${CTF_PUBLIC_HTTPS_PORT:-}" ]; then
+        die "HTTPS was requested but CTF_PUBLIC_HTTPS_PORT is not set in traefik/.env."
+    fi
+    log "Deploying the Traefik stack with HTTPS (docker-stack.ssl.yml + docker-stack.certs.yml)..."
+    docker stack deploy -c "$TRAEFIK_STACK_SSL" -c "$TRAEFIK_STACK_CERTS" ctf
+else
+    log "Deploying the Traefik stack (HTTP only)..."
+    docker stack deploy -c "$TRAEFIK_STACK" ctf
+fi
 
 log "Waiting for Traefik to converge..."
 DEADLINE=$((SECONDS + 60))
@@ -158,11 +192,23 @@ else
     log "docker-proxy service already present, leaving it as-is."
 fi
 
-if "$YQ" e '.services.ctfd.environment' "$COMPOSE_FILE" | grep -q "DOCKER_HOST"; then
-    log "DOCKER_HOST already set on the ctfd service, leaving it as-is."
+add_ctfd_env_if_missing() {
+    local key="$1" value="$2"
+    if "$YQ" e '.services.ctfd.environment' "$COMPOSE_FILE" | grep -q "^- ${key}="; then
+        log "${key} already set on the ctfd service, leaving it as-is."
+    else
+        log "Adding ${key} to the ctfd service's environment..."
+        "$YQ" -i ".services.ctfd.environment += [\"${key}=${value}\"]" "$COMPOSE_FILE"
+    fi
+}
+
+add_ctfd_env_if_missing "DOCKER_HOST" "tcp://docker-proxy:2375"
+add_ctfd_env_if_missing "CTF_BASE_DOMAIN" "${CTF_BASE_DOMAIN:-chal.ctf}"
+if [ "$HTTPS_ENABLED" = true ]; then
+    add_ctfd_env_if_missing "CTF_HTTPS_ENABLED" "true"
+    add_ctfd_env_if_missing "CTF_PUBLIC_HTTPS_PORT" "${CTF_PUBLIC_HTTPS_PORT}"
 else
-    log "Adding DOCKER_HOST to the ctfd service's environment..."
-    "$YQ" -i '.services.ctfd.environment += ["DOCKER_HOST=tcp://docker-proxy:2375"]' "$COMPOSE_FILE"
+    add_ctfd_env_if_missing "CTF_PUBLIC_PORT" "${CTF_PUBLIC_PORT:-80}"
 fi
 
 # ctfd must actually share a network with docker-proxy or "docker-proxy"
@@ -212,5 +258,8 @@ fi
 echo
 log "Done."
 log "Traefik's dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
-log "Challenge traffic:  http://localhost:$PUBLIC_PORT/"
+log "Challenge traffic (HTTP): http://localhost:$PUBLIC_PORT/"
+if [ "$HTTPS_ENABLED" = true ]; then
+    log "Challenge traffic (HTTPS): https://localhost:${CTF_PUBLIC_HTTPS_PORT}/"
+fi
 log "Next: create a challenge in CTFd's admin panel with type 'swarm'."

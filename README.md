@@ -54,11 +54,9 @@ Both phases are functionally complete:
   admin page listing every live instance with a force-stop button.
 - Docker access goes through `docker-socket-proxy`, scoped to only the
   API resources the plugin actually uses, not a raw socket mount.
-- Challenges are served over plain HTTP. HTTPS was tried and removed
-  after a real deployment behind Cloudflare showed HTTPS is only
-  reachable on a handful of fixed ports (see the Cloudflare note in the
-  Quickstart), and this project's own HTTPS port wasn't one of them -
-  see `docs/TASKS.md` for the full story if picking this back up later.
+- Challenges are served over plain HTTP by default, with optional HTTPS
+  (a separate stack file, your own wildcard cert, no ACME automation) -
+  see the Quickstart's HTTPS section.
 
 Verified against a real local CTFd instance and Docker Swarm cluster,
 and deployed to a real VPS behind Cloudflare. See `docs/TASKS.md` for
@@ -73,7 +71,7 @@ the full detailed history.
 
 ### Automated deploy
 
-`scripts/deploy.sh` runs the steps below for you: Swarm init, the shared network, the Traefik stack, copying the plugin into CTFd, and patching CTFd's `requirements.txt` and `docker-compose.yml`. It backs up `docker-compose.yml` first and asks for confirmation before rebuilding/restarting CTFd. Requires `traefik/.env` to already exist first (see step 2 for what to put in it).
+`scripts/deploy.sh` runs the steps below for you: Swarm init, the shared network, the Traefik stack, copying the plugin into CTFd, and patching CTFd's `requirements.txt` and `docker-compose.yml`. It asks whether you have a working HTTPS port and cert ready and deploys the matching stack file, backs up `docker-compose.yml` first, and asks for confirmation before rebuilding/restarting CTFd. Requires `traefik/.env` to already exist first (see step 2 for what to put in it).
 
 ```
 scripts/deploy.sh <path-to-ctfd-repo>
@@ -100,8 +98,6 @@ CTF_TRAEFIK_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'
 
 **If you're behind Cloudflare's proxy (orange cloud DNS)**, pick `CTF_PUBLIC_PORT` from Cloudflare's supported HTTP ports: `80, 8080, 8880, 2052, 2082, 2086, 2095` - anything else times out through the proxy even though it works fine with a direct `--resolve` to your server's IP (confirmed by hand: `8081` timed out through Cloudflare, `8080` worked).
 
-There is currently no HTTPS support for challenge traffic - no `websecure` entrypoint, no cert loading. It was removed after a real deployment behind Cloudflare showed HTTPS is only reachable on a handful of fixed ports (`443, 2053, 2083, 2087, 2096, 8443`), this project's own HTTPS port wasn't one of them, and real port 443 was already occupied by CTFd's own nginx on the same host - so a client attempting TLS just got `ERR_SSL_PROTOCOL_ERROR` no matter what certs were loaded. Challenges are HTTP-only for now.
-
 `CTF_TRAEFIK_DASHBOARD_AUTH` is a bcrypt hash, generate your own with:
 
 ```
@@ -116,6 +112,37 @@ docker stack deploy -c traefik/docker-stack.yml ctf
 ```
 
 Challenge traffic goes through `CTF_PUBLIC_PORT`. Traefik's own dashboard (not CTFd's admin panel) is on `CTF_TRAEFIK_DASHBOARD_PORT`, behind login.
+
+#### Optional: HTTPS for challenge traffic
+
+By default there's no `websecure` entrypoint or cert loading - just plain HTTP. To enable HTTPS, deploy `traefik/docker-stack.ssl.yml` **instead of** `docker-stack.yml` (never both, they define the same service). You need:
+
+- A port that's open in your firewall/security group **and**, if you're behind Cloudflare, one of its supported HTTPS proxy ports: `443, 2053, 2083, 2087, 2096, 8443`. Real `443` is commonly already taken by something else on the host (e.g. CTFd's own nginx) - confirmed by hand, a client attempting TLS against an unsupported/blocked port gets `ERR_SSL_PROTOCOL_ERROR`, not a cert warning, so a valid cert alone does not fix a wrong port. `8443` is the usual pick.
+- A real wildcard cert (`wildcard.crt`/`wildcard.key`) for `*.<CTF_BASE_DOMAIN>`, in a directory on the server, e.g. `/etc/ctf-certs`. Traefik does not request or renew this itself (no ACME/Let's Encrypt automation) - it just loads whatever is there.
+
+Add to `traefik/.env`:
+
+```
+CTF_PUBLIC_HTTPS_PORT=8443
+CTF_CERTS_DIR=/etc/ctf-certs
+```
+
+Do not set `CTF_CERTS_DIR` unless that directory already exists - Docker Swarm refuses to start the container at all if a bind-mount source path is missing (confirmed the hard way: it fails every single restart attempt with `bind source path does not exist`, not a one-off warning).
+
+Deploy both files together:
+
+```
+set -a; source traefik/.env; set +a
+docker stack deploy -c traefik/docker-stack.ssl.yml -c traefik/docker-stack.certs.yml ctf
+```
+
+If you replace the cert files later (renewal), Traefik's file watcher does not always pick up the change reliably - force it to reload:
+
+```
+docker service update --force ctf_traefik
+```
+
+To switch back to HTTP-only later, redeploy `docker-stack.yml` - Swarm replaces the running service definition. Also set `CTF_HTTPS_ENABLED=false` (or remove it) on CTFd's `docker-compose.yml` and rebuild, or challenge links will still point at the now-gone `websecure` entrypoint.
 
 ### 3. Wire the plugin into CTFd
 
@@ -154,12 +181,19 @@ services:
       internal:
 ```
 
-Then point CTFd at it, add this to the `ctfd` service's `environment` (along with `CTF_BASE_DOMAIN` and `CTF_PUBLIC_PORT` - the plugin includes the port in the link it shows players, so this must match whatever you set in `traefik/.env`):
+Then point CTFd at it, add this to the `ctfd` service's `environment` (along with `CTF_BASE_DOMAIN` - the plugin uses these to build the link it shows players, so they must match whatever you set in `traefik/.env`):
 
 ```yaml
 - DOCKER_HOST=tcp://docker-proxy:2375
 - CTF_BASE_DOMAIN=espark.tn
 - CTF_PUBLIC_PORT=8080
+```
+
+**If you deployed `docker-stack.ssl.yml`** (HTTPS enabled), use these two instead of `CTF_PUBLIC_PORT`:
+
+```yaml
+- CTF_HTTPS_ENABLED=true
+- CTF_PUBLIC_HTTPS_PORT=8443
 ```
 
 Rebuild and restart CTFd:
@@ -179,7 +213,10 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | Variable | What it does | Set on |
 |---|---|---|
 | `CTF_BASE_DOMAIN` | Domain challenge subdomains live under, e.g. `espark.tn`. | Traefik's `.env` **and** CTFd's `docker-compose.yml` |
-| `CTF_PUBLIC_PORT` | Host port for challenge traffic (HTTP). Also shown to players as part of their instance link. | Traefik's `.env` **and** CTFd's `docker-compose.yml` |
+| `CTF_PUBLIC_PORT` | Host port for challenge traffic (HTTP). Used to build the player-facing link when `CTF_HTTPS_ENABLED` is false. | Traefik's `.env` **and** CTFd's `docker-compose.yml` |
+| `CTF_HTTPS_ENABLED` | `true` only when Traefik is deployed with `docker-stack.ssl.yml`. Switches challenge links to `https://` and adds a TLS router per challenge. | CTFd's `docker-compose.yml` |
+| `CTF_PUBLIC_HTTPS_PORT` | Host port for challenge traffic (HTTPS), only used with `docker-stack.ssl.yml`. | Traefik's `.env` **and** CTFd's `docker-compose.yml` (when `CTF_HTTPS_ENABLED=true`) |
+| `CTF_CERTS_DIR` | Host directory holding `wildcard.crt`/`wildcard.key`, only used with `docker-stack.ssl.yml` + `docker-stack.certs.yml`. | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_PORT` | Host port for Traefik's own dashboard (not CTFd's admin panel). | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_AUTH` | Traefik dashboard login, htpasswd/bcrypt format. | Traefik's `.env` |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. | CTFd's `docker-compose.yml` |
