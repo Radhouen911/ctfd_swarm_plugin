@@ -201,23 +201,36 @@ def _wait_until_service_gone(client: docker.DockerClient, service_name: str, tim
 
 def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.0, **create_kwargs):
     """
-    Same idempotency concern as network.py's _create_network_with_retry:
-    two rapid spawn() calls for the same (challenge_id, team_id) could both
-    pass the existence check above before either finishes creating, and the
-    second create() would then fail as a duplicate. Recover by fetching the
-    service that was actually created instead of failing the whole spawn.
+    Two DIFFERENT, unrelated races can make services.create() fail here,
+    and they need two different recoveries - conflating them (an earlier
+    version of this function caught any 500 and only ever retried via
+    services.get()) silently masked the second one behind a useless
+    "could not create service after 15.0s" timeout instead of fixing it
+    or surfacing the real cause. Both were found by hand against a real
+    deployment, not assumed:
 
-    Detected by HTTP status, not by matching the exception's message text -
-    confirmed by hand that a real duplicate-name conflict does not reliably
-    come back as Docker's documented 409: through docker-socket-proxy it
-    surfaced as a plain 500 Server Error instead, with no "already exists"
-    substring in the message at all, so the original text-matching check
-    never caught it and let the error propagate as an unhandled 500 instead
-    of the idempotent "return the existing service" behavior this is meant
-    to provide. Status code is a stable-enough signal for "the create
-    failed and something with this name might already exist" - if a lookup
-    right after actually finds nothing, this was some other real failure,
-    and it's re-raised rather than silently swallowed.
+    1. Duplicate name: two near-simultaneous spawn() calls for the same
+       (challenge_id, team_id) can both pass the existence check above
+       before either finishes creating, so the second create() collides
+       on the same service name. Recovered by fetching the service that
+       was actually created - same idempotency concern as
+       network.py's _create_network_with_retry.
+
+    2. Network removed out from under this call: spawn() calls
+       create_team_network() long before this create() actually runs.
+       If a concurrent stop() for the SAME team's other instance runs in
+       that gap and (incorrectly, from its point of view) sees zero
+       remaining instances for the team, it deletes the team's network -
+       then this create() fails with "network <name> not found" because
+       the network create_team_network() confirmed moments ago is now
+       gone. Recovered by recreating the network and retrying the
+       create - looking up an existing service here would never find
+       one, since the service genuinely was never created.
+
+    Each is matched on its own specific, real error text (not a shared
+    HTTP status), so a genuinely different, unrelated failure is never
+    misclassified as one of these two and silently retried into a
+    useless timeout instead of surfacing.
     """
     deadline = time.monotonic() + timeout
     last_error = None
@@ -225,14 +238,28 @@ def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.
         try:
             return client.services.create(**create_kwargs)
         except APIError as exc:
-            status = exc.response.status_code if exc.response is not None else None
-            if status in (409, 500):
+            message = str(exc).lower()
+
+            if "already exists" in message:
                 try:
                     return client.services.get(create_kwargs["name"])
                 except NotFound:
                     last_error = exc
                     time.sleep(0.5)
                     continue
+
+            if "network" in message and "not found" in message:
+                last_error = exc
+                for network_name in create_kwargs.get("networks", []):
+                    if network_name == ROUTING_NETWORK:
+                        continue
+                    try:
+                        client.networks.get(network_name)
+                    except NotFound:
+                        client.networks.create(network_name, driver="overlay", attachable=True)
+                time.sleep(0.5)
+                continue
+
             raise
 
     raise RuntimeError(
