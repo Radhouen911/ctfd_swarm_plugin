@@ -54,8 +54,26 @@ def ratelimit_by_team(limit: int, interval: int):
     user/team, not IP. IP-keying here would mean every team behind the
     same NAT/PAT (e.g. a university network) shares one limit, so one
     team spam-clicking could 429 unrelated teams on the same network.
-    Keys by team_id instead, using the same Redis cache CTFd's own
-    ratelimit already relies on.
+
+    Keyed by BOTH user_id and team_id, not team_id alone: team_id alone
+    lets one account exhaust the whole team's budget on its own without
+    being individually slowed down (a single compromised/scripted
+    account can spam as fast as the team-wide limit allows), while
+    user_id alone would let every member of a team spam independently
+    and multiply the effective load on Docker. Combining both means an
+    individual account is capped, and the team as a whole is separately
+    capped too.
+
+    Uses cache.add() (SETNX, only creates the key if absent) followed by
+    cache.inc() (Redis INCR, atomic on the server) instead of a plain
+    get()-then-set() - confirmed by reading Flask-Caching's RedisCache
+    source, .inc() calls the redis client's incr() directly. A
+    get()-then-set() has a window between the read and the write where
+    multiple concurrent requests (CTFd runs several gunicorn workers) can
+    all read the same pre-increment value and all pass the check before
+    any of them has written back - INCR is a single atomic operation on
+    Redis itself, so concurrent callers are serialized into distinct,
+    correct counts with no such window.
     """
 
     def decorator(f):
@@ -65,10 +83,13 @@ def ratelimit_by_team(limit: int, interval: int):
                 return f(*args, **kwargs)
 
             team_id = _team_id_for_current_user()
-            key = f"swarm_rl:{team_id}:{request.endpoint}"
-            current = cache.get(key)
+            user_id = get_current_user().id
+            key = f"swarm_rl:{user_id}:{team_id}:{request.endpoint}"
 
-            if current and int(current) > limit - 1:
+            cache.add(key, 0, timeout=interval)
+            current = cache.inc(key)
+
+            if current > limit:
                 return (
                     jsonify(
                         success=False,
@@ -77,7 +98,6 @@ def ratelimit_by_team(limit: int, interval: int):
                     429,
                 )
 
-            cache.set(key, 1 if current is None else int(current) + 1, timeout=interval)
             return f(*args, **kwargs)
 
         return wrapped

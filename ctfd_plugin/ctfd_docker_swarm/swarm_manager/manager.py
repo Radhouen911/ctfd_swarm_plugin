@@ -34,7 +34,7 @@ MAX_INSTANCES_PER_TEAM = int(os.environ.get("CTF_MAX_INSTANCES_PER_TEAM", "3"))
 # Base domain challenge subdomains are served under, e.g. "chal.ctf" locally
 # or "chal.example.com" in production. The real wildcard DNS record is a
 # deployment-time task (see docs/TASKS.md step 2); this just needs to match it.
-BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "chal.ctf")
+BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "espark.tn")
 
 # Docker's own default restart policy for a service is condition="any"
 # with unlimited attempts - a challenge image that exits cleanly on its
@@ -204,8 +204,20 @@ def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.
     Same idempotency concern as network.py's _create_network_with_retry:
     two rapid spawn() calls for the same (challenge_id, team_id) could both
     pass the existence check above before either finishes creating, and the
-    second create() would then 409 as a duplicate. Recover by fetching the
+    second create() would then fail as a duplicate. Recover by fetching the
     service that was actually created instead of failing the whole spawn.
+
+    Detected by HTTP status, not by matching the exception's message text -
+    confirmed by hand that a real duplicate-name conflict does not reliably
+    come back as Docker's documented 409: through docker-socket-proxy it
+    surfaced as a plain 500 Server Error instead, with no "already exists"
+    substring in the message at all, so the original text-matching check
+    never caught it and let the error propagate as an unhandled 500 instead
+    of the idempotent "return the existing service" behavior this is meant
+    to provide. Status code is a stable-enough signal for "the create
+    failed and something with this name might already exist" - if a lookup
+    right after actually finds nothing, this was some other real failure,
+    and it's re-raised rather than silently swallowed.
     """
     deadline = time.monotonic() + timeout
     last_error = None
@@ -213,7 +225,8 @@ def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.
         try:
             return client.services.create(**create_kwargs)
         except APIError as exc:
-            if "already exists" in str(exc).lower():
+            status = exc.response.status_code if exc.response is not None else None
+            if status in (409, 500):
                 try:
                     return client.services.get(create_kwargs["name"])
                 except NotFound:
