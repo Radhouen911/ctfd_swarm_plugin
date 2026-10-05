@@ -44,8 +44,9 @@ Both phases are functionally complete:
   `spawn`/`stop`/`status`/`list_instances` implementation.
 - CTFd plugin: a `swarm` challenge type with its own admin-configurable
   fields (`docker_image`, `container_port`, `ttl_seconds`, `cpu_limit`,
-  `mem_limit_mb`), a real Alembic migration, and player-facing Spawn/Stop
-  UI with a live countdown.
+  `mem_limit_mb`) and CTFd-compatible dynamic scoring (including
+  logarithmic decay), a real Alembic migration, and player-facing
+  Spawn/Stop UI with a live countdown.
 - TTL reaper stops expired instances automatically.
 - Per-team and cluster-wide instance caps, plus rate limiting on
   spawn/stop keyed by team (not IP, so teams sharing a network/NAT don't
