@@ -97,7 +97,8 @@ scripts/deploy-two-vps.sh /opt/CTFd 10.0.0.10 10.0.0.11 root@vps2
 Before running it, allow TCP 2377, TCP/UDP 7946, and UDP 4789 between the
 private addresses. If the optional SSH target is omitted, the script prints
 the worker join command and waits for VPS 2 to join manually. The script
-requires `yq` on VPS 1 and backs up CTFd's compose file to
+requires Mike Farah's `yq` v4 on VPS 1 (not the Python package named `yq`) and
+backs up CTFd's compose file to
 `docker-compose.yml.bak`.
 
 The manual steps below are exactly what it automates, useful if you want to do any of it by hand or something needs adjusting.
@@ -111,9 +112,11 @@ docker network create --driver overlay --attachable ctf-public
 
 ### 2. Deploy Traefik
 
-Create `traefik/.env`:
+Create `traefik/.env` from [`traefik/.env.example`](<D:/swarm plugin/traefik/.env.example>):
 
 ```
+cp traefik/.env.example traefik/.env
+
 CTF_PUBLIC_PORT=8080
 CTF_TRAEFIK_DASHBOARD_PORT=8082
 CTF_TRAEFIK_DASHBOARD_AUTH='admin:$2y$05$REPLACE_WITH_YOUR_OWN_HTPASSWD_HASH'

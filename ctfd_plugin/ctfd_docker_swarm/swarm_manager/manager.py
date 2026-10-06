@@ -4,7 +4,7 @@ import time
 
 import docker
 from docker.errors import APIError, NotFound
-from docker.types import Placement, Resources, RestartPolicy
+from docker.types import Resources, RestartPolicy
 
 from .interface import CapacityError, InstanceInfo, InstanceStatus
 from .network import ROUTING_NETWORK, create_team_network, network_name_for_team, remove_team_network_if_unused
@@ -150,7 +150,9 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         ),
     }
     if WORKER_CONSTRAINT:
-        service_kwargs["placement"] = Placement(constraints=[WORKER_CONSTRAINT])
+        # docker-py's services.create() accepts Swarm placement constraints
+        # as a top-level constraints list, not as a Placement object.
+        service_kwargs["constraints"] = [WORKER_CONSTRAINT]
 
     service = _create_service_with_retry(client, **service_kwargs)
 

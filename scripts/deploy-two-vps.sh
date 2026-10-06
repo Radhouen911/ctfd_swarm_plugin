@@ -108,9 +108,13 @@ if [[ "$HTTPS_CONFIRM" =~ ^[Yy]$ ]]; then
 fi
 
 if ! command -v yq >/dev/null 2>&1; then
-    die "yq is required to patch CTFd's compose file. Install mikefarah/yq and re-run."
+    die "yq is required to patch CTFd's compose file. Install Mike Farah's yq and re-run."
 fi
 YQ="$(command -v yq)"
+YQ_VERSION="$("$YQ" --version 2>&1 || true)"
+if ! printf '%s' "$YQ_VERSION" | grep -qi "mikefarah"; then
+    die "Unsupported yq at $YQ ($YQ_VERSION). Install Mike Farah's yq v4, not the Python yq package. See https://github.com/mikefarah/yq#install."
+fi
 
 set -a
 # shellcheck disable=SC1090
