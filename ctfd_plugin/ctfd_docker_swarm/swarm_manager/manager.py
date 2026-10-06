@@ -45,6 +45,8 @@ BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "espark.tn")
 # retrying and shows up as a real, visible failure instead of silent
 # infinite churn.
 RESTART_MAX_ATTEMPTS = 3
+STARTUP_TIMEOUT_SECONDS = 30
+STARTUP_GRACE_SECONDS = 3
 
 # Optional placement constraint used by multi-host deployments. Leaving this
 # empty preserves the single-host quickstart behavior.
@@ -155,6 +157,8 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         service_kwargs["constraints"] = [WORKER_CONSTRAINT]
 
     service = _create_service_with_retry(client, **service_kwargs)
+    _wait_until_service_running(service, timeout=STARTUP_TIMEOUT_SECONDS)
+    time.sleep(STARTUP_GRACE_SECONDS)
 
     return _service_to_info(service)
 
@@ -274,6 +278,29 @@ def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.
     raise RuntimeError(
         f"Could not create service {create_kwargs.get('name')!r} after {timeout}s"
     ) from last_error
+
+
+def _wait_until_service_running(service, timeout: float) -> None:
+    """
+    Wait for Swarm to start the newly created task before returning its URL.
+    The grace period after this helper is intentionally separate: a running
+    container still needs a moment to bind its port and be discovered by
+    Traefik.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        instance_status = _status_from_tasks(service.tasks())
+        if instance_status == InstanceStatus.RUNNING:
+            return
+        if instance_status == InstanceStatus.ERROR:
+            raise RuntimeError(
+                f"Challenge service {service.name!r} failed while starting"
+            )
+        time.sleep(0.5)
+
+    raise RuntimeError(
+        f"Challenge service {service.name!r} did not start within {timeout}s"
+    )
 
 
 def _service_to_info(service) -> InstanceInfo:
