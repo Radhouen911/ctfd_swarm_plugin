@@ -30,6 +30,27 @@ CHALLENGE_PORT = (
     else os.environ.get("CTF_PUBLIC_PORT", "80")
 )
 
+PENALTY_MAX_SECONDS = 60
+PENALTY_STATE_TTL_SECONDS = 300
+PENALTY_MAX_LEVEL = 5
+
+_RECORD_VIOLATION_SCRIPT = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local level = math.min(current + 1, tonumber(ARGV[2]))
+local cooldown = math.min(tonumber(ARGV[3]), 5 * (2 ^ (level - 1)))
+
+redis.call('SETEX', KEYS[1], ARGV[1], level)
+
+local existing_ttl = redis.call('TTL', KEYS[2])
+if existing_ttl < cooldown then
+    redis.call('SETEX', KEYS[2], cooldown, '1')
+else
+    cooldown = existing_ttl
+end
+
+return {cooldown, level}
+"""
+
 
 def _team_id_for_current_user() -> int:
     """
@@ -42,6 +63,57 @@ def _team_id_for_current_user() -> int:
     if team is not None:
         return team.id
     return get_current_user().id
+
+
+def _penalty_seconds(level: int) -> int:
+    """Return Formula B's exponential penalty, capped at one minute."""
+    level = min(max(level, 1), PENALTY_MAX_LEVEL)
+    return min(PENALTY_MAX_SECONDS, 5 * (2 ** (level - 1)))
+
+
+def _redis_backend():
+    """Return the configured Redis backend or raise a clear configuration error."""
+    backend = getattr(cache, "cache", None)
+    redis_client = getattr(backend, "_write_client", None)
+    key_prefix = getattr(backend, "key_prefix", None)
+    if redis_client is None or key_prefix is None:
+        raise RuntimeError(
+            "Progressive swarm rate limiting requires CTFd's Redis cache backend"
+        )
+    return backend, redis_client, key_prefix
+
+
+def _record_rate_limit_violation(key: str) -> tuple[int, int]:
+    """
+    Increment the abuse level in Redis and apply the resulting cooldown.
+    The penalty key expires after five quiet minutes, which resets the level
+    without leaving unbounded state in Redis.
+    """
+    _, redis_client, prefix = _redis_backend()
+    penalty_key = f"{prefix}{key}:penalty"
+    blocked_key = f"{prefix}{key}:blocked"
+
+    cooldown, level = redis_client.eval(
+        _RECORD_VIOLATION_SCRIPT,
+        2,
+        penalty_key,
+        blocked_key,
+        PENALTY_STATE_TTL_SECONDS,
+        PENALTY_MAX_LEVEL,
+        PENALTY_MAX_SECONDS,
+    )
+    return int(cooldown), int(level)
+
+
+def _rate_limit_response(retry_after: int, level: int):
+    response = jsonify(
+        success=False,
+        error="Too many repeated requests. Please wait before trying again.",
+        retry_after=retry_after,
+        penalty_level=level,
+    )
+    response.headers["Retry-After"] = str(retry_after)
+    return response, 429
 
 
 def ratelimit_by_team(limit: int, interval: int):
@@ -74,6 +146,11 @@ def ratelimit_by_team(limit: int, interval: int):
     Verified by hand against a real Redis: 30 genuinely concurrent
     requests at limit=5 produced exactly 5 allowed and 30 distinct,
     non-duplicate counter values.
+
+    Requests that exceed the normal window receive an escalating Redis-backed
+    cooldown: 5, 10, 20, 40, then 60 seconds. Repeated requests while
+    blocked increase the penalty level. The penalty state expires after five
+    quiet minutes.
     """
 
     def decorator(f):
@@ -85,6 +162,12 @@ def ratelimit_by_team(limit: int, interval: int):
             team_id = _team_id_for_current_user()
             user_id = get_current_user().id
             key = f"swarm_rl:{user_id}:{team_id}:{request.endpoint}"
+            _, redis_client, key_prefix = _redis_backend()
+            blocked_key = f"{key_prefix}{key}:blocked"
+
+            if redis_client.exists(blocked_key):
+                retry_after, penalty_level = _record_rate_limit_violation(key)
+                return _rate_limit_response(retry_after, penalty_level)
 
             # INCR (cache.inc) auto-creates a missing key at 0 before
             # incrementing - no separate seed call needed. Found by hand:
@@ -106,17 +189,12 @@ def ratelimit_by_team(limit: int, interval: int):
                 # not on cache itself - confirmed by reading
                 # flask_caching's source, which forwards get/set/add/etc.
                 # to self.cache.<method> the same way.
-                backend = cache.cache
-                backend._write_client.expire(backend.key_prefix + key, interval)
+                _, redis_client, key_prefix = _redis_backend()
+                redis_client.expire(key_prefix + key, interval)
 
             if current > limit:
-                return (
-                    jsonify(
-                        success=False,
-                        error=f"Too many requests. Limit is {limit} requests in {interval} seconds.",
-                    ),
-                    429,
-                )
+                retry_after, penalty_level = _record_rate_limit_violation(key)
+                return _rate_limit_response(retry_after, penalty_level)
 
             return f(*args, **kwargs)
 
