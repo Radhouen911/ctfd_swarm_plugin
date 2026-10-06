@@ -78,6 +78,28 @@ the full detailed history.
 scripts/deploy.sh <path-to-ctfd-repo>
 ```
 
+For a two-VPS deployment, run `scripts/deploy-two-vps.sh` on VPS 1. It keeps
+CTFd, Traefik, and the Swarm manager on VPS 1 and labels VPS 2 as the
+challenge worker. Challenge services are constrained to nodes with the
+`ctf-role=challenge` label.
+
+```bash
+scripts/deploy-two-vps.sh <path-to-ctfd-repo> <manager-private-ip> \
+  <worker-private-ip> [worker-ssh-target]
+```
+
+For example:
+
+```bash
+scripts/deploy-two-vps.sh /opt/CTFd 10.0.0.10 10.0.0.11 root@vps2
+```
+
+Before running it, allow TCP 2377, TCP/UDP 7946, and UDP 4789 between the
+private addresses. If the optional SSH target is omitted, the script prints
+the worker join command and waits for VPS 2 to join manually. The script
+requires `yq` on VPS 1 and backs up CTFd's compose file to
+`docker-compose.yml.bak`.
+
 The manual steps below are exactly what it automates, useful if you want to do any of it by hand or something needs adjusting.
 
 ### 1. Init Swarm and the shared network

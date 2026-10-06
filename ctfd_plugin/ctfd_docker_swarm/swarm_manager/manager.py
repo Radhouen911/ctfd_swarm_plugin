@@ -4,7 +4,7 @@ import time
 
 import docker
 from docker.errors import APIError, NotFound
-from docker.types import Resources, RestartPolicy
+from docker.types import Placement, Resources, RestartPolicy
 
 from .interface import CapacityError, InstanceInfo, InstanceStatus
 from .network import ROUTING_NETWORK, create_team_network, network_name_for_team, remove_team_network_if_unused
@@ -45,6 +45,10 @@ BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "espark.tn")
 # retrying and shows up as a real, visible failure instead of silent
 # infinite churn.
 RESTART_MAX_ATTEMPTS = 3
+
+# Optional placement constraint used by multi-host deployments. Leaving this
+# empty preserves the single-host quickstart behavior.
+WORKER_CONSTRAINT = os.environ.get("CTF_SWARM_WORKER_CONSTRAINT", "").strip()
 
 LABEL_TEAM_ID = "ctf.team_id"
 LABEL_CHALLENGE_ID = "ctf.challenge_id"
@@ -131,21 +135,24 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         LABEL_EXPIRES_AT: str(now + ttl_seconds),
     })
 
-    service = _create_service_with_retry(
-        client,
-        image=image,
-        name=service_name,
-        labels=labels,
-        networks=[network_name, ROUTING_NETWORK],
-        resources=Resources(
+    service_kwargs = {
+        "image": image,
+        "name": service_name,
+        "labels": labels,
+        "networks": [network_name, ROUTING_NETWORK],
+        "resources": Resources(
             cpu_limit=int(cpu_limit * 1_000_000_000),
             mem_limit=mem_limit_mb * 1024 * 1024,
         ),
-        restart_policy=RestartPolicy(
+        "restart_policy": RestartPolicy(
             condition="on-failure",
             max_attempts=RESTART_MAX_ATTEMPTS,
         ),
-    )
+    }
+    if WORKER_CONSTRAINT:
+        service_kwargs["placement"] = Placement(constraints=[WORKER_CONSTRAINT])
+
+    service = _create_service_with_retry(client, **service_kwargs)
 
     return _service_to_info(service)
 
