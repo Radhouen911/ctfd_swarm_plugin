@@ -2,7 +2,7 @@ import functools
 import os
 from datetime import datetime, timezone
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
 from CTFd.cache import cache
 from CTFd.utils.decorators import admins_only, authed_only
@@ -279,4 +279,4 @@ def swarm_admin_list():
 @admins_only
 def swarm_admin_stop(service_name):
     stop(service_name)
-    return jsonify(success=True)
+    return redirect(url_for("ctfd_docker_swarm_routes.swarm_admin_list"))
