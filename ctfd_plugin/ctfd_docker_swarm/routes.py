@@ -10,14 +10,7 @@ from CTFd.utils.user import get_current_team, get_current_user
 
 from .models import SwarmChallengeModel
 from .swarm_manager.interface import CapacityError
-from .swarm_manager.manager import (
-    list_instances,
-    service_name_for,
-    spawn,
-    status,
-    stop,
-    stop_immediately,
-)
+from .swarm_manager.manager import list_instances, service_name_for, spawn, status, stop
 
 swarm_bp = Blueprint(
     "ctfd_docker_swarm_routes", __name__, template_folder="templates"
@@ -285,5 +278,5 @@ def swarm_admin_list():
 @swarm_bp.route("/admin/swarm/stop/<service_name>", methods=["POST"])
 @admins_only
 def swarm_admin_stop(service_name):
-    stop_immediately(service_name)
+    stop(service_name)
     return redirect(url_for("ctfd_docker_swarm_routes.swarm_admin_list"))

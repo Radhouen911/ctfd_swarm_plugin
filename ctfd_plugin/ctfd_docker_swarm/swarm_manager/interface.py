@@ -52,11 +52,6 @@ def stop(service_name: str) -> None:
     raise NotImplementedError
 
 
-def stop_immediately(service_name: str) -> None:
-    """Remove the Swarm service and return without waiting for cleanup."""
-    raise NotImplementedError
-
-
 def status(service_name: str) -> InstanceInfo | None:
     """Return current info for a service, or None if it doesn't exist."""
     raise NotImplementedError

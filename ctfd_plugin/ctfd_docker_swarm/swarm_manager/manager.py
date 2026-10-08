@@ -180,16 +180,6 @@ def stop(service_name: str) -> None:
         remove_team_network_if_unused(team_id)
 
 
-def stop_immediately(service_name: str) -> None:
-    """Remove a service without waiting for Swarm reconciliation or cleanup."""
-    client = _client()
-    try:
-        service = client.services.get(service_name)
-    except NotFound:
-        return
-    service.remove()
-
-
 def status(service_name: str) -> InstanceInfo | None:
     client = _client()
     try:
