@@ -1,7 +1,7 @@
 import pytest
 
 import swarm_manager.manager as manager
-from swarm_manager.interface import InstanceStatus
+from swarm_manager.interface import InstanceStartupError, InstanceStatus
 
 
 class FakeService:
@@ -38,7 +38,7 @@ def test_wait_until_service_running_returns_when_task_is_running(monkeypatch):
 def test_wait_until_service_running_fails_for_terminal_task():
     service = FakeService(["failed"])
 
-    with pytest.raises(RuntimeError, match="failed while starting"):
+    with pytest.raises(InstanceStartupError, match="could not start"):
         manager._wait_until_service_running(service, timeout=1)
 
 
@@ -48,7 +48,7 @@ def test_wait_until_service_running_times_out(monkeypatch):
     monkeypatch.setattr(manager.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(manager.time, "sleep", lambda _: None)
 
-    with pytest.raises(RuntimeError, match="did not start within 1s"):
+    with pytest.raises(InstanceStartupError, match="too long to start"):
         manager._wait_until_service_running(service, timeout=1)
 
 

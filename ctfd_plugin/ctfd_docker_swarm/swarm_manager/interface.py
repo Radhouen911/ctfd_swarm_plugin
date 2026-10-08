@@ -14,6 +14,10 @@ class CapacityError(Exception):
     """Raised by spawn() when the cluster-wide instance cap is reached."""
 
 
+class InstanceStartupError(Exception):
+    """Raised when Swarm cannot start a newly created challenge service."""
+
+
 class InstanceStatus(str, Enum):
     STARTING = "starting"
     RUNNING = "running"

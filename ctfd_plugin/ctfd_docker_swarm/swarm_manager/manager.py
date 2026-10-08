@@ -1,14 +1,17 @@
 import os
 import secrets
 import time
+import logging
 
 import docker
 from docker.errors import APIError, NotFound
 from docker.types import Resources, RestartPolicy
 
-from .interface import CapacityError, InstanceInfo, InstanceStatus
+from .interface import CapacityError, InstanceInfo, InstanceStartupError, InstanceStatus
 from .network import ROUTING_NETWORK, create_team_network, network_name_for_team, remove_team_network_if_unused
 from .traefik_labels import build_labels
+
+logger = logging.getLogger(__name__)
 
 # Cluster-wide cap on concurrent instances. This is a compute limit (host
 # memory), not the same constraint as network.py's per-team network design
@@ -157,7 +160,16 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         service_kwargs["constraints"] = [WORKER_CONSTRAINT]
 
     service = _create_service_with_retry(client, **service_kwargs)
-    _wait_until_service_running(service, timeout=STARTUP_TIMEOUT_SECONDS)
+    try:
+        _wait_until_service_running(service, timeout=STARTUP_TIMEOUT_SECONDS)
+    except InstanceStartupError:
+        try:
+            service.remove()
+        except NotFound:
+            pass
+        except APIError:
+            logger.exception("Failed to remove failed challenge service %s", service_name)
+        raise
     time.sleep(STARTUP_GRACE_SECONDS)
 
     return _service_to_info(service)
@@ -293,13 +305,27 @@ def _wait_until_service_running(service, timeout: float) -> None:
         if instance_status == InstanceStatus.RUNNING:
             return
         if instance_status == InstanceStatus.ERROR:
-            raise RuntimeError(
-                f"Challenge service {service.name!r} failed while starting"
+            tasks = service.tasks()
+            latest = max(tasks, key=lambda task: task["CreatedAt"]) if tasks else {}
+            logger.error(
+                "Challenge service %s failed while starting: %s",
+                service.name,
+                latest.get("Status", {}).get("Err")
+                or latest.get("Status", {}).get("Message")
+                or "no task error provided",
+            )
+            raise InstanceStartupError(
+                "The challenge could not start. Please try again later walla kallem radhouen"
             )
         time.sleep(0.5)
 
-    raise RuntimeError(
-        f"Challenge service {service.name!r} did not start within {timeout}s"
+    logger.error(
+        "Challenge service %s did not start within %ss",
+        service.name,
+        timeout,
+    )
+    raise InstanceStartupError(
+        "The challenge took too long to start. Please try again later."
     )
 
 

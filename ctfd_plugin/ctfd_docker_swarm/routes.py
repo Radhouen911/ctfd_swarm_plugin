@@ -2,6 +2,7 @@ import functools
 import os
 from datetime import datetime, timezone
 
+from docker.errors import APIError
 from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
 from CTFd.cache import cache
@@ -9,7 +10,7 @@ from CTFd.utils.decorators import admins_only, authed_only
 from CTFd.utils.user import get_current_team, get_current_user
 
 from .models import SwarmChallengeModel
-from .swarm_manager.interface import CapacityError
+from .swarm_manager.interface import CapacityError, InstanceStartupError
 from .swarm_manager.manager import list_instances, service_name_for, spawn, status, stop
 
 swarm_bp = Blueprint(
@@ -236,6 +237,20 @@ def swarm_spawn(challenge_id):
         )
     except CapacityError as exc:
         return jsonify(success=False, error=str(exc)), 503
+    except InstanceStartupError as exc:
+        return jsonify(
+            success=False,
+            error=str(exc),
+            code="instance_start_failed",
+            retryable=True,
+        ), 503
+    except APIError:
+        return jsonify(
+            success=False,
+            error="The challenge service is temporarily unavailable. Please try again later walla kallem radhouen",
+            code="swarm_unavailable",
+            retryable=True,
+        ), 503
 
     return jsonify(success=True, instance=_instance_to_dict(info))
 

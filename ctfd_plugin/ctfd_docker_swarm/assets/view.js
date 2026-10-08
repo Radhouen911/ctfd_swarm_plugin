@@ -28,7 +28,26 @@ function swarmRequest(path, method) {
       "CSRF-Token": window.init.csrfNonce,
     },
   }).then(function (response) {
-    return response.json();
+    return response.text().then(function (body) {
+      var data;
+      try {
+        data = body ? JSON.parse(body) : {};
+      } catch (error) {
+        data = {};
+      }
+
+      if (!response.ok) {
+        return {
+          success: false,
+          error: data.error || data.message ||
+            "The server could not complete the request.",
+          retry_after: data.retry_after,
+          status: response.status,
+        };
+      }
+
+      return data;
+    });
   });
 }
 
@@ -101,7 +120,13 @@ function swarmRenderInstance(panel, info) {
 function swarmRefreshStatus(panel) {
   var challengeId = panel.dataset.challengeId;
   swarmRequest("/swarm/status/" + challengeId, "GET").then(function (data) {
-    swarmRenderInstance(panel, data.instance);
+    if (data.success) {
+      swarmRenderInstance(panel, data.instance);
+    } else {
+      swarmShowError(panel, data.error || "Could not load challenge status.");
+    }
+  }).catch(function () {
+    swarmShowError(panel, "Could not contact the challenge service. Please try again.");
   });
 }
 
@@ -123,6 +148,9 @@ document.addEventListener("click", function (event) {
           swarmShowError(panel, data.error || data.message || "Failed to spawn instance.");
         }
       })
+      .catch(function () {
+        swarmShowError(panel, "Could not contact the challenge service. Please try again.");
+      })
       .finally(function () {
         spawnBtn.disabled = false;
       });
@@ -141,6 +169,9 @@ document.addEventListener("click", function (event) {
         } else {
           swarmShowError(panel, data.error || data.message || "Failed to stop instance.");
         }
+      })
+      .catch(function () {
+        swarmShowError(panel, "Could not contact the challenge service. Please try again.");
       })
       .finally(function () {
         stopBtn.disabled = false;
