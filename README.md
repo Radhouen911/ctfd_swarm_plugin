@@ -34,7 +34,7 @@ docker-compose file by hand.
 - `docs/TASKS.md` breaks the work down into two phases, first the
   networking core, then the CTFd integration on top of it, with detailed
   notes on real bugs found and fixed along the way.
-- `.env.example` documents every deploy-time environment variable.
+- `traefik/.env.example` documents every deploy-time environment variable.
 
 ## Status
 
@@ -248,7 +248,7 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. | CTFd's `docker-compose.yml` |
 
-`traefik/.env` and CTFd's own `docker-compose.yml` are two entirely separate files read by two entirely separate processes - nothing copies one into the other. A variable only listed under "Traefik's `.env`" has no effect if set anywhere else, and vice versa. The repo-root `.env.example`/`.env` is a reference template only; nothing reads it directly. See `.env.example` for details and defaults on each.
+`traefik/.env` and CTFd's own `docker-compose.yml` are two entirely separate files read by two entirely separate processes - nothing copies one into the other. A variable only listed under "Traefik's `.env`" has no effect if set anywhere else, and vice versa. See `traefik/.env.example`, the only env template in this repo, for details and defaults on each.
 
 ### Common gotchas
 

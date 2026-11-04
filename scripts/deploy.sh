@@ -8,7 +8,7 @@
 #
 # Usage: scripts/deploy.sh <path-to-ctfd-repo>
 #
-# Requires traefik/.env to already exist (see .env.example) - the script
+# Requires traefik/.env to already exist (see traefik/.env.example) - the script
 # refuses to guess deploy-time settings like Traefik's dashboard credential.
 
 set -euo pipefail
@@ -62,7 +62,7 @@ fi
 # --- 3. Require a real traefik/.env ----------------------------------------
 
 if [ ! -f "$TRAEFIK_ENV" ]; then
-    die "$TRAEFIK_ENV does not exist. Copy .env.example's Traefik variables into traefik/.env and set a real CTF_TRAEFIK_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
+    die "$TRAEFIK_ENV does not exist. Copy traefik/.env.example to traefik/.env and set a real CTF_TRAEFIK_DASHBOARD_AUTH before deploying - see README.md's Quickstart."
 fi
 
 # --- 3b. HTTPS or HTTP only? -------------------------------------------------
@@ -80,7 +80,7 @@ if [[ "$HTTPS_CONFIRM" =~ ^[Yy]$ ]]; then
     log "    wildcard.key for your base domain."
 else
     log "Will deploy docker-stack.yml (HTTP only). You can switch to HTTPS later -"
-    log "see docker-stack.ssl.yml and CTF_HTTPS_ENABLED in .env.example."
+    log "see docker-stack.ssl.yml and CTF_HTTPS_ENABLED in traefik/.env.example."
 fi
 
 # --- 4. Ensure yq is available (needed to safely patch CTFd's compose file) -

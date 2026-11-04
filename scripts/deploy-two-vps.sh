@@ -50,7 +50,7 @@ if [ "$MANAGER_IP" = "$WORKER_IP" ]; then
 fi
 
 if [ ! -f "$TRAEFIK_ENV" ]; then
-    die "$TRAEFIK_ENV does not exist. Create it from .env.example first."
+    die "$TRAEFIK_ENV does not exist. Create it from traefik/.env.example first."
 fi
 
 if [ -n "$WORKER_SSH" ] && ! command -v ssh >/dev/null 2>&1; then
