@@ -68,6 +68,10 @@ _TASK_STATE_MAP = {
     "assigned": InstanceStatus.STARTING,
     "accepted": InstanceStatus.STARTING,
     "preparing": InstanceStatus.STARTING,
+    # Every task passes through "ready" between preparing and starting
+    # (swarmkit agent/exec/controller.go). Unmapped, it fell through to
+    # ERROR, and a startup poll landing on it deleted a healthy service.
+    "ready": InstanceStatus.STARTING,
     "starting": InstanceStatus.STARTING,
     "running": InstanceStatus.RUNNING,
     "complete": InstanceStatus.STOPPED,

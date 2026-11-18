@@ -35,6 +35,14 @@ def test_wait_until_service_running_returns_when_task_is_running(monkeypatch):
     assert sleeps == [0.5, 0.5]
 
 
+def test_wait_until_service_running_accepts_ready_state(monkeypatch):
+    # Swarm's real order: preparing -> ready -> starting -> running.
+    service = FakeService(["preparing", "ready", "starting", "running"])
+    monkeypatch.setattr(manager.time, "sleep", lambda _: None)
+
+    manager._wait_until_service_running(service, timeout=1)
+
+
 def test_wait_until_service_running_fails_for_terminal_task():
     service = FakeService(["failed"])
 
