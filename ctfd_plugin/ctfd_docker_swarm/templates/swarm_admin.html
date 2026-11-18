@@ -28,7 +28,7 @@
 				<td>{{ info.expires_at | isoformat }}</td>
 				<td>
 					<form method="POST" action="{{ url_for('ctfd_docker_swarm_routes.swarm_admin_stop', service_name=info.service_name) }}">
-						<input type="hidden" name="nonce" value="{{ nonce }}">
+						<input type="hidden" name="nonce" value="{{ Session.nonce }}">
 						<button type="submit" class="btn btn-sm btn-danger">Stop</button>
 					</form>
 				</td>

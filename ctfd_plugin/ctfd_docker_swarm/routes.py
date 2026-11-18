@@ -1,8 +1,9 @@
 import functools
+import logging
 import os
 from datetime import datetime, timezone
 
-from docker.errors import APIError
+from docker.errors import DockerException
 from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
 from CTFd.cache import cache
@@ -12,6 +13,8 @@ from CTFd.utils.user import get_current_team, get_current_user
 from .models import SwarmChallengeModel
 from .swarm_manager.interface import CapacityError, InstanceStartupError
 from .swarm_manager.manager import list_instances, service_name_for, spawn, status, stop
+
+logger = logging.getLogger(__name__)
 
 swarm_bp = Blueprint(
     "ctfd_docker_swarm_routes", __name__, template_folder="templates"
@@ -218,6 +221,25 @@ def _instance_to_dict(info):
     }
 
 
+def _swarm_unavailable():
+    """
+    Response for any failure talking to Docker. Call it from inside an
+    except block: logger.exception() records the active traceback, so the
+    real cause stays in CTFd's logs while the player gets a clean 503.
+    DockerException covers both an unreachable daemon/proxy (raised by
+    docker.from_env() before any request) and APIError (the daemon answered
+    with an error). RuntimeError is what swarm_manager's own retry loops
+    raise when they give up.
+    """
+    logger.exception("Swarm request failed")
+    return jsonify(
+        success=False,
+        error="The challenge service is temporarily unavailable. Please try again later walla kallem radhouen",
+        code="swarm_unavailable",
+        retryable=True,
+    ), 503
+
+
 @swarm_bp.route("/swarm/spawn/<int:challenge_id>", methods=["POST"])
 @authed_only
 @ratelimit_by_team(limit=5, interval=10)
@@ -244,13 +266,8 @@ def swarm_spawn(challenge_id):
             code="instance_start_failed",
             retryable=True,
         ), 503
-    except APIError:
-        return jsonify(
-            success=False,
-            error="The challenge service is temporarily unavailable. Please try again later walla kallem radhouen",
-            code="swarm_unavailable",
-            retryable=True,
-        ), 503
+    except (DockerException, RuntimeError):
+        return _swarm_unavailable()
 
     return jsonify(success=True, instance=_instance_to_dict(info))
 
@@ -260,7 +277,10 @@ def swarm_spawn(challenge_id):
 @ratelimit_by_team(limit=5, interval=10)
 def swarm_stop(challenge_id):
     team_id = _team_id_for_current_user()
-    stop(service_name_for(challenge_id, team_id))
+    try:
+        stop(service_name_for(challenge_id, team_id))
+    except (DockerException, RuntimeError):
+        return _swarm_unavailable()
     return jsonify(success=True)
 
 
@@ -268,7 +288,10 @@ def swarm_stop(challenge_id):
 @authed_only
 def swarm_status(challenge_id):
     team_id = _team_id_for_current_user()
-    info = status(service_name_for(challenge_id, team_id))
+    try:
+        info = status(service_name_for(challenge_id, team_id))
+    except (DockerException, RuntimeError):
+        return _swarm_unavailable()
     return jsonify(success=True, instance=_instance_to_dict(info))
 
 

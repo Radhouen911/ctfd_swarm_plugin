@@ -4,7 +4,7 @@ import time
 import logging
 
 import docker
-from docker.errors import APIError, NotFound
+from docker.errors import APIError, DockerException, NotFound
 from docker.types import Resources, RestartPolicy
 
 from .interface import CapacityError, InstanceInfo, InstanceStartupError, InstanceStatus
@@ -188,8 +188,19 @@ def stop(service_name: str) -> None:
     service.remove()
     _wait_until_service_gone(client, service_name, timeout=30.0)
 
-    if not list_instances(team_id=team_id):
-        remove_team_network_if_unused(team_id)
+    # The instance is gone at this point, so the stop has succeeded from the
+    # player's side. Network cleanup is best effort: a failure here is
+    # logged, not raised, so the caller doesn't report a stopped instance as
+    # a failed stop. A leftover network is harmless - the next spawn for
+    # this team reuses it (create_team_network is idempotent), and cleanup
+    # is tried again the next time the team's last instance stops.
+    try:
+        if not list_instances(team_id=team_id):
+            remove_team_network_if_unused(team_id)
+    except (DockerException, RuntimeError):
+        logger.exception(
+            "Stopped %s but could not clean up team %s's network", service_name, team_id
+        )
 
 
 def status(service_name: str) -> InstanceInfo | None:
