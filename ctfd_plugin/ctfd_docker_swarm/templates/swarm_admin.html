@@ -22,7 +22,9 @@
 			{% for info in instances %}
 			<tr>
 				<td>{{ info.service_name }}</td>
-				<td><a href="http://{{ info.subdomain }}" target="_blank" rel="noopener">{{ info.subdomain }}</a></td>
+				{% set default_port = "443" if info.scheme == "https" else "80" %}
+				{% set port_suffix = "" if info.port == default_port else ":" ~ info.port %}
+				<td><a href="{{ info.scheme }}://{{ info.subdomain }}{{ port_suffix }}/" target="_blank" rel="noopener">{{ info.subdomain }}{{ port_suffix }}</a></td>
 				<td>{{ info.status }}</td>
 				<td>{{ info.started_at | isoformat }}</td>
 				<td>{{ info.expires_at | isoformat }}</td>
