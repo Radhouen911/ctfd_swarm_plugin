@@ -4,12 +4,24 @@ import os
 from datetime import datetime, timezone
 
 from docker.errors import DockerException
-from flask import Blueprint, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, jsonify, redirect, render_template, request, url_for
 
 from CTFd.cache import cache
-from CTFd.models import db
-from CTFd.utils.decorators import admins_only, authed_only
-from CTFd.utils.user import get_current_team, get_current_user
+from CTFd.models import Challenges, Solves, db
+from CTFd.utils.decorators import (
+    admins_only,
+    authed_only,
+    during_ctf_time_only,
+    require_verified_emails,
+)
+from CTFd.utils.decorators.visibility import check_challenge_visibility
+from CTFd.utils.user import get_current_team, get_current_user, is_admin
+
+try:
+    # CTFd 3.8.6+: scheduled release (3.8.9) and modules. Not in 3.8.0-3.8.4.
+    from CTFd.utils.modules import can_access_challenge
+except ImportError:
+    can_access_challenge = None
 
 from .models import SwarmChallengeModel
 from .swarm_manager.interface import CapacityError, InstanceStartupError
@@ -210,6 +222,40 @@ def ratelimit_by_team(limit: int, interval: int, escalate: bool = True):
     return decorator
 
 
+def _abort_unless_player_may_spawn(challenge):
+    """
+    Refuse what CTFd's own challenge endpoint (/api/v1/challenges/<id>)
+    refuses, with the same codes. Without this, a player could POST a
+    guessed id and get an instance of a hidden or locked challenge, or of
+    one whose prerequisites they hadn't solved (measured: all three got
+    instances while CTFd's API answered 404, 404 and 403). Admins skip it,
+    like in CTFd, so they can test challenges before release. The CTF's
+    start/end, visibility and email verification are left to CTFd's own
+    decorators on the route.
+    """
+    if is_admin():
+        return
+    if challenge.state in ("hidden", "locked"):
+        abort(404)
+    user = get_current_user()
+    if can_access_challenge is not None and not can_access_challenge(challenge, user):
+        abort(404)
+
+    prerequisites = (challenge.requirements or {}).get("prerequisites", [])
+    if prerequisites:
+        # Like CTFd, ignore prerequisites pointing at deleted challenges.
+        existing = {
+            cid for (cid,) in Challenges.query.with_entities(Challenges.id)
+            .filter(Challenges.id.in_(prerequisites))
+        }
+        solved = {
+            cid for (cid,) in Solves.query.with_entities(Solves.challenge_id)
+            .filter_by(account_id=user.account_id)
+        }
+        if not existing <= solved:
+            abort(403)
+
+
 def _release_db_connection():
     """
     Hand this request's database connection back to the pool before a long
@@ -257,9 +303,16 @@ def _swarm_unavailable():
 
 @swarm_bp.route("/swarm/spawn/<int:challenge_id>", methods=["POST"])
 @authed_only
+# The same decorators as CTFd's challenge endpoint: challenges visible to this
+# player, the CTF running (before its start, a visible challenge got an
+# instance too), and a verified email when required.
+@check_challenge_visibility
+@during_ctf_time_only
+@require_verified_emails
 @ratelimit_by_team(limit=5, interval=10)
 def swarm_spawn(challenge_id):
     challenge = SwarmChallengeModel.query.filter_by(id=challenge_id).first_or_404()
+    _abort_unless_player_may_spawn(challenge)
     team_id = _team_id_for_current_user()
     settings = dict(
         image=challenge.docker_image,

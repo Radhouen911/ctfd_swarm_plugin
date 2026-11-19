@@ -39,7 +39,10 @@ still awaiting validation.
 
 ## How a spawn works
 
-1. `POST /swarm/spawn/<challenge_id>` passes `@authed_only` and `ratelimit_by_team`.
+1. `POST /swarm/spawn/<challenge_id>` passes `@authed_only`, CTFd's own visibility,
+   CTF-time and email decorators, and `ratelimit_by_team`. Then, for non-admins,
+   `_abort_unless_player_may_spawn()` refuses hidden or locked challenges and unsolved
+   prerequisites with CTFd's codes.
 2. The team ID comes from `get_current_team()`, falling back to the user ID when there is
    no team. In users mode each player acts as a team of one.
 3. `spawn()` returns the existing service if there is one (`chal-<challenge>-team-<team>`).

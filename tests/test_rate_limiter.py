@@ -12,16 +12,24 @@ def _load_routes_module(monkeypatch):
     decorators_module = types.ModuleType("CTFd.utils.decorators")
     decorators_module.admins_only = lambda function: function
     decorators_module.authed_only = lambda function: function
+    decorators_module.during_ctf_time_only = lambda function: function
+    decorators_module.require_verified_emails = lambda function: function
+
+    visibility_module = types.ModuleType("CTFd.utils.decorators.visibility")
+    visibility_module.check_challenge_visibility = lambda function: function
 
     user_module = types.ModuleType("CTFd.utils.user")
     user_module.get_current_team = lambda: None
     user_module.get_current_user = lambda: types.SimpleNamespace(id=1)
+    user_module.is_admin = lambda: False
 
     models_module = types.ModuleType("ctfd_docker_swarm.models")
     models_module.SwarmChallengeModel = object
 
     ctfd_models_module = types.ModuleType("CTFd.models")
     ctfd_models_module.db = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+    ctfd_models_module.Challenges = object
+    ctfd_models_module.Solves = object
 
     ctfd_module = types.ModuleType("CTFd")
     utils_module = types.ModuleType("CTFd.utils")
@@ -33,6 +41,7 @@ def _load_routes_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "CTFd.models", ctfd_models_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils", utils_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils.decorators", decorators_module)
+    monkeypatch.setitem(sys.modules, "CTFd.utils.decorators.visibility", visibility_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils.user", user_module)
     monkeypatch.setitem(sys.modules, "ctfd_docker_swarm", package_module)
     monkeypatch.setitem(sys.modules, "ctfd_docker_swarm.models", models_module)
