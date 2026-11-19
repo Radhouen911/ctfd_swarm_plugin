@@ -106,6 +106,43 @@ def _client() -> docker.DockerClient:
     return docker.from_env()
 
 
+# Atomic cap enforcement (reservations.py). The plugin's load() passes a
+# factory that builds it from CTFd's Redis on first use. Left unset, e.g. when
+# swarm_manager is used from the command line, spawn() falls back to counting
+# services, which is not safe against concurrent spawns.
+_reservation_factory = None
+_reservations = None
+
+
+def configure_reservations(factory) -> None:
+    global _reservation_factory, _reservations
+    _reservation_factory, _reservations = factory, None
+
+
+def _get_reservations():
+    global _reservations
+    if _reservations is None and _reservation_factory is not None:
+        _reservations = _reservation_factory()
+    return _reservations
+
+
+def _live_services() -> dict:
+    """Every challenge service Docker reports, mapped to its team id."""
+    services = _client().services.list(filters={"label": LABEL_TEAM_ID})
+    return {s.name: s.attrs["Spec"]["Labels"][LABEL_TEAM_ID] for s in services}
+
+
+def sync_reservations() -> None:
+    """Called by the reaper: make the Redis slots match Docker."""
+    reservations = _get_reservations()
+    if reservations is None:
+        return
+    removed, added = reservations.reconcile(_live_services())
+    if removed or added:
+        logger.info("Instance slots reconciled with Docker: %s stale removed, %s missing added",
+                    removed, added)
+
+
 def service_name_for(challenge_id: int, team_id: int) -> str:
     return f"chal-{challenge_id}-team-{team_id}"
 
@@ -137,6 +174,33 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
     except NotFound:
         pass
 
+    reservations = _get_reservations()
+    if reservations is not None:
+        reservations.ensure_synced(_live_services)
+        reserved_here = reservations.reserve(
+            service_name, team_id, MAX_CONCURRENT_INSTANCES, MAX_INSTANCES_PER_TEAM
+        )
+    else:
+        _check_caps_by_counting(team_id)
+        reserved_here = False
+
+    # From here on, any failure hands the slot back. If the service did get
+    # created and survives the failure, the reaper's reconcile adds its slot
+    # back within a minute.
+    try:
+        return _create_instance(client, service_name, challenge_id, team_id, image,
+                                container_port, ttl_seconds, cpu_limit, mem_limit_mb)
+    except BaseException:
+        if reserved_here:
+            try:
+                reservations.release(service_name, team_id)
+            except RuntimeError:
+                logger.exception("Could not release the slot of failed spawn %s", service_name)
+        raise
+
+
+def _check_caps_by_counting(team_id: int) -> None:
+    """Only when no reservation store is configured. Not safe under concurrency."""
     current_count = len(list_instances())
     if current_count >= MAX_CONCURRENT_INSTANCES:
         raise CapacityError(
@@ -151,6 +215,9 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
             "running - stop one before starting another"
         )
 
+
+def _create_instance(client, service_name, challenge_id, team_id, image, container_port,
+                     ttl_seconds, cpu_limit, mem_limit_mb) -> InstanceInfo:
     network_name = create_team_network(team_id)
     subdomain = generate_subdomain()
 
@@ -211,6 +278,15 @@ def stop(service_name: str) -> None:
 
     service.remove()
     _wait_until_service_gone(client, service_name, timeout=30.0)
+
+    # Free the slot. Best effort like the network cleanup below: if Redis is
+    # unreachable, the reaper's reconcile drops the stale slot later.
+    reservations = _get_reservations()
+    if reservations is not None:
+        try:
+            reservations.release(service_name, team_id)
+        except RuntimeError:
+            logger.exception("Stopped %s but could not release its slot", service_name)
 
     # The instance is gone at this point, so the stop has succeeded from the
     # player's side. Network cleanup is best effort: a failure here is

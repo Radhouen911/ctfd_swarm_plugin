@@ -43,7 +43,8 @@ still awaiting validation.
 2. The team ID comes from `get_current_team()`, falling back to the user ID when there is
    no team. In users mode each player acts as a team of one.
 3. `spawn()` returns the existing service if there is one (`chal-<challenge>-team-<team>`).
-4. Otherwise it checks the global and per-team caps and creates the team network.
+4. Otherwise it reserves a slot in Redis, checking the global and per-team caps in one
+   Lua script, then creates the team network. A failed spawn releases its slot.
 5. It generates a random subdomain, `<16 hex>.<CTF_BASE_DOMAIN>`, and creates the service
    on the team network and `ctf-public`.
 6. It waits up to 30s for the task to reach `running` (an image `HEALTHCHECK` holds the
@@ -55,6 +56,11 @@ still awaiting validation.
 
 - **No instance table.** Instance state lives in `ctf.*` labels on Docker services, and
   `status`, `list_instances` and the reaper all read it from there.
+- **Cap slots live in Redis, but Docker stays the truth.** `swarm_manager/reservations.py`
+  keeps sorted sets `swarm:slots` and `swarm:team:<id>`, so concurrent spawns can't pass
+  the caps. The reaper reconciles them with Docker every run, and a Redis that lost its
+  data is rebuilt before the next reservation. Its tests need a real Redis
+  (`SWARM_TEST_REDIS_URL`) and skip without one.
 - **Traefik's service spec never changes at runtime.** Challenge containers join
   `ctf-public`, because attaching Traefik to each team network restarted it on every
   spawn. Any isolation redesign has to keep this property.

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from .swarm_manager.manager import list_instances, stop
+from .swarm_manager.manager import list_instances, stop, sync_reservations
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,12 @@ def reap_expired_instances() -> None:
             logger.info("swarm reaper: stopped expired instance %s", info.service_name)
         except Exception:
             logger.exception("swarm reaper: failed to stop %s", info.service_name)
+
+    # After the stops, so the slots of instances just reaped are already gone.
+    try:
+        sync_reservations()
+    except Exception:
+        logger.exception("swarm reaper: failed to reconcile instance slots, will retry next run")
 
 
 def start_reaper() -> BackgroundScheduler:

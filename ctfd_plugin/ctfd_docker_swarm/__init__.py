@@ -6,7 +6,22 @@ from CTFd.plugins.migrations import upgrade
 
 from .models import SwarmChallengeModel
 from .reaper import start_reaper
-from .routes import swarm_bp
+from .routes import _redis_backend, swarm_bp
+from .swarm_manager.manager import configure_reservations
+from .swarm_manager.reservations import Reservations
+
+
+def _reservations_factory(app):
+    # CTFd's own Redis, the same client the rate limiter uses. Raises
+    # RuntimeError on any other cache backend, which spawn reports as a 503.
+    # Built on first use, possibly from the reaper's thread, where Flask's
+    # app context (which flask_caching needs to find the backend) is absent.
+    def build():
+        with app.app_context():
+            _, redis_client, key_prefix = _redis_backend()
+        return Reservations(redis_client, key_prefix)
+
+    return build
 
 
 class SwarmChallenge(BaseChallenge):
@@ -56,4 +71,5 @@ def load(app):
     register_plugin_assets_directory(app, base_path="/plugins/ctfd_docker_swarm/assets/")
     app.register_blueprint(swarm_bp)
     register_admin_plugin_menu_bar(title="Swarm Instances", route="/admin/swarm")
+    configure_reservations(_reservations_factory(app))
     start_reaper()
