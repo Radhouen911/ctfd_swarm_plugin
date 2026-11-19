@@ -1,7 +1,9 @@
+import http.client
 import os
 import secrets
 import time
 import logging
+from urllib.parse import urlsplit
 
 import docker
 from docker.errors import APIError, DockerException, NotFound
@@ -49,7 +51,25 @@ BASE_DOMAIN = os.environ.get("CTF_BASE_DOMAIN", "espark.tn")
 # infinite churn.
 RESTART_MAX_ATTEMPTS = 3
 STARTUP_TIMEOUT_SECONDS = 30
-STARTUP_GRACE_SECONDS = 3
+
+# After the task is running, spawn() waits until Traefik actually routes the
+# new subdomain, so the player's first click never hits Traefik's 404. Traefik
+# picks up new services on its Swarm poll (refreshSeconds=2 in the stack
+# files; 15s by default), measured locally at 0.9-1.8s and 5.7-12.2s.
+#
+# CTFd reaches Traefik's HTTP entrypoint ("web", on both stacks) through the
+# host. The deploy scripts set this and add host.docker.internal:host-gateway
+# to the ctfd service.
+TRAEFIK_INTERNAL_URL = os.environ.get(
+    "CTF_TRAEFIK_INTERNAL_URL",
+    f"http://host.docker.internal:{os.environ.get('CTF_PUBLIC_PORT', '80')}",
+)
+ROUTE_TIMEOUT_SECONDS = 20
+ROUTE_PROBE_REQUEST_TIMEOUT = 2
+# Traefik's own answer when no router matches the Host header.
+_TRAEFIK_NO_ROUTE_BODY = b"404 page not found"
+# Traefik's answers when the router exists but the container isn't answering.
+_NOT_READY_STATUSES = {502, 503, 504}
 
 # Optional placement constraint used by multi-host deployments. Leaving this
 # empty preserves the single-host quickstart behavior.
@@ -174,7 +194,7 @@ def spawn(challenge_id: int, team_id: int, image: str, container_port: int,
         except APIError:
             logger.exception("Failed to remove failed challenge service %s", service_name)
         raise
-    time.sleep(STARTUP_GRACE_SECONDS)
+    _wait_until_routed(service_name, subdomain, timeout=ROUTE_TIMEOUT_SECONDS)
 
     return _service_to_info(service)
 
@@ -310,9 +330,9 @@ def _create_service_with_retry(client: docker.DockerClient, timeout: float = 15.
 def _wait_until_service_running(service, timeout: float) -> None:
     """
     Wait for Swarm to start the newly created task before returning its URL.
-    The grace period after this helper is intentionally separate: a running
-    container still needs a moment to bind its port and be discovered by
-    Traefik.
+    If the image has a HEALTHCHECK, Swarm keeps the task in "starting" until
+    it passes (confirmed locally), so this also waits for the app itself.
+    Whether Traefik routes it yet is checked separately, by _wait_until_routed.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -369,3 +389,60 @@ def _status_from_tasks(tasks: list) -> InstanceStatus:
     latest = max(tasks, key=lambda t: t["CreatedAt"])
     docker_state = latest["Status"]["State"]
     return _TASK_STATE_MAP.get(docker_state, InstanceStatus.ERROR)
+
+
+def _probe_route(subdomain: str) -> str | None:
+    """
+    Ask Traefik for the new subdomain, the way the player's browser will.
+    Returns None once the route is live, otherwise a short reason.
+
+    The answer comes from a challenge container, which may be hostile, so:
+    http.client never follows redirects (a 302 to an internal address must
+    not make CTFd fetch it), every request has a short timeout, and only the
+    status line is used - plus at most 64 bytes of a 404 body, to tell
+    Traefik's "no route" apart from the app's own 404.
+    """
+    target = urlsplit(TRAEFIK_INTERNAL_URL)
+    conn = http.client.HTTPConnection(
+        target.hostname, target.port or 80, timeout=ROUTE_PROBE_REQUEST_TIMEOUT
+    )
+    try:
+        conn.request("GET", "/", headers={"Host": subdomain})
+        response = conn.getresponse()
+        if response.status in _NOT_READY_STATUSES:
+            return f"HTTP {response.status}"
+        if response.status == 404 and response.read(64).startswith(_TRAEFIK_NO_ROUTE_BODY):
+            return "no route yet (Traefik 404)"
+        # Anything else, a redirect or an app error included, means Traefik
+        # routed the request to the app.
+        return None
+    except (OSError, http.client.HTTPException) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    finally:
+        conn.close()
+
+
+def _wait_until_routed(service_name: str, subdomain: str, timeout: float) -> None:
+    """
+    Never raises: the container is already running, so on timeout the link is
+    returned anyway (owner's decision) and the reason is logged. A persistent
+    timeout usually means CTF_TRAEFIK_INTERNAL_URL is wrong, or the app's own
+    "/" answers like Traefik's 404 or a 502.
+    """
+    deadline = time.monotonic() + timeout
+    reason = "not checked"
+    while time.monotonic() < deadline:
+        reason = _probe_route(subdomain)
+        if reason is None:
+            return
+        time.sleep(0.5)
+
+    logger.warning(
+        "Challenge service %s is running, but %s was not routed through Traefik "
+        "at %s within %ss (last result: %s). Returning the link anyway.",
+        service_name,
+        subdomain,
+        TRAEFIK_INTERNAL_URL,
+        timeout,
+        reason,
+    )

@@ -60,6 +60,5 @@ def test_wait_until_service_running_times_out(monkeypatch):
         manager._wait_until_service_running(service, timeout=1)
 
 
-def test_startup_grace_period_is_three_seconds():
-    assert manager.STARTUP_GRACE_SECONDS == 3
+def test_running_task_maps_to_running():
     assert manager._TASK_STATE_MAP["running"] == InstanceStatus.RUNNING

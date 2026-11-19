@@ -46,7 +46,10 @@ still awaiting validation.
 4. Otherwise it checks the global and per-team caps and creates the team network.
 5. It generates a random subdomain, `<16 hex>.<CTF_BASE_DOMAIN>`, and creates the service
    on the team network and `ctf-public`.
-6. It waits up to 30s for the task to reach `running`, sleeps 3s, then returns the URL.
+6. It waits up to 30s for the task to reach `running` (an image `HEALTHCHECK` holds the
+   task in `starting` until it passes). Then it waits up to 20s for Traefik to route the
+   subdomain, probing `CTF_TRAEFIK_INTERNAL_URL`, and returns the URL. A probe timeout
+   only logs a warning.
 
 ## Design facts to keep in mind
 

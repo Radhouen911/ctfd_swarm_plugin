@@ -247,6 +247,7 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_TRAEFIK_DASHBOARD_HTTPS_PORT` | Host port for the dashboard over HTTPS, only used with `docker-stack.ssl.yml`. Default `2053`, a Cloudflare-proxied port. | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_HOST` | Hostname the dashboard answers on with `docker-stack.ssl.yml`, e.g. a hard-to-guess name under your base domain. Required there: the deploy stops without it. | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_AUTH` | Traefik dashboard login, htpasswd/bcrypt format. | Traefik's `.env` |
+| `CTF_TRAEFIK_INTERNAL_URL` | Where CTFd reaches Traefik's HTTP port to check a new challenge is routed before showing its link. The scripts set `http://host.docker.internal:<CTF_PUBLIC_PORT>` and add `extra_hosts: host.docker.internal:host-gateway` to the ctfd service. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. | CTFd's `docker-compose.yml` |
 

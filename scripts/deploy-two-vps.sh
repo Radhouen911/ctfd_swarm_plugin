@@ -205,6 +205,14 @@ else
     add_ctfd_env "CTF_PUBLIC_PORT" "${CTF_PUBLIC_PORT:-80}"
 fi
 
+# Before returning a challenge link, the plugin checks Traefik routes it, through
+# Traefik's HTTP port on this host (VPS 1). host-gateway makes
+# host.docker.internal resolve to the host from inside the ctfd container.
+add_ctfd_env "CTF_TRAEFIK_INTERNAL_URL" "http://host.docker.internal:${CTF_PUBLIC_PORT:-80}"
+if ! "$YQ" e '(.services.ctfd.extra_hosts // [])[]' "$COMPOSE_FILE" | grep -q '^host.docker.internal:'; then
+    "$YQ" -i '.services.ctfd.extra_hosts += ["host.docker.internal:host-gateway"]' "$COMPOSE_FILE"
+fi
+
 warn "CTFd compose changes are in $COMPOSE_FILE (backup: $COMPOSE_FILE.bak)."
 read -r -p "Rebuild and restart CTFd now? [y/N] " CONFIRM
 if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then

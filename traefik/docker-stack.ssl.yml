@@ -30,6 +30,9 @@ services:
       - "--providers.swarm=true"
       - "--providers.swarm.exposedByDefault=false"
       - "--providers.swarm.network=ctf-public"
+      # Re-read Swarm labels every 2s instead of the default 15s, so a new
+      # challenge is routed within seconds. The plugin waits for the route.
+      - "--providers.swarm.refreshSeconds=2"
       - "--providers.file.directory=/etc/traefik/dynamic"
       - "--providers.file.watch=true"
       - "--entrypoints.web.address=:80"

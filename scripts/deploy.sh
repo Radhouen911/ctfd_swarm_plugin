@@ -247,6 +247,17 @@ else
     add_ctfd_env_if_missing "CTF_PUBLIC_PORT" "${CTF_PUBLIC_PORT:-80}"
 fi
 
+# Before returning a challenge link, the plugin checks Traefik routes it, through
+# Traefik's HTTP port on this host. host-gateway makes host.docker.internal
+# resolve to the host from inside the ctfd container.
+add_ctfd_env_if_missing "CTF_TRAEFIK_INTERNAL_URL" "http://host.docker.internal:${CTF_PUBLIC_PORT:-80}"
+if "$YQ" e '(.services.ctfd.extra_hosts // [])[]' "$COMPOSE_FILE" | grep -q '^host.docker.internal:'; then
+    log "host.docker.internal already mapped on the ctfd service, leaving it as-is."
+else
+    log "Mapping host.docker.internal to the host on the ctfd service..."
+    "$YQ" -i '.services.ctfd.extra_hosts += ["host.docker.internal:host-gateway"]' "$COMPOSE_FILE"
+fi
+
 # ctfd must actually share a network with docker-proxy or "docker-proxy"
 # won't resolve as a hostname at all (DOCKER_HOST alone is not enough) -
 # same "internal" network docker-proxy was just put on above.
