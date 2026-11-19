@@ -20,6 +20,9 @@ def _load_routes_module(monkeypatch):
     models_module = types.ModuleType("ctfd_docker_swarm.models")
     models_module.SwarmChallengeModel = object
 
+    ctfd_models_module = types.ModuleType("CTFd.models")
+    ctfd_models_module.db = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+
     ctfd_module = types.ModuleType("CTFd")
     utils_module = types.ModuleType("CTFd.utils")
     package_module = types.ModuleType("ctfd_docker_swarm")
@@ -27,6 +30,7 @@ def _load_routes_module(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "CTFd", ctfd_module)
     monkeypatch.setitem(sys.modules, "CTFd.cache", cache_module)
+    monkeypatch.setitem(sys.modules, "CTFd.models", ctfd_models_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils", utils_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils.decorators", decorators_module)
     monkeypatch.setitem(sys.modules, "CTFd.utils.user", user_module)
