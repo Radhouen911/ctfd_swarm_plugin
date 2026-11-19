@@ -95,12 +95,6 @@ fi
 docker node update --label-add ctf-role=challenge "$WORKER_NODE_ID" >/dev/null
 log "Labeled worker $WORKER_NODE_ID with ctf-role=challenge."
 
-if docker network inspect ctf-public >/dev/null 2>&1; then
-    log "ctf-public already exists."
-else
-    docker network create --driver overlay --attachable ctf-public >/dev/null
-fi
-
 HTTPS_ENABLED=false
 read -r -p "$(printf '\033[1;33m[deploy-2vps]\033[0m Deploy HTTPS with wildcard cert? [y/N] ')" HTTPS_CONFIRM
 if [[ "$HTTPS_CONFIRM" =~ ^[Yy]$ ]]; then
@@ -120,6 +114,25 @@ set -a
 # shellcheck disable=SC1090
 source "$TRAEFIK_ENV"
 set +a
+
+# Every challenge joins ctf-public and uses 2 addresses on it, so the subnet
+# caps how many instances can run at once: Docker's default /24 fits about 124,
+# a /20 about 2,000. An existing network is never changed.
+PUBLIC_SUBNET="${CTF_PUBLIC_SUBNET:-10.200.0.0/20}"
+if docker network inspect ctf-public >/dev/null 2>&1; then
+    CURRENT_SUBNET="$(docker network inspect ctf-public --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+    if [ "$CURRENT_SUBNET" = "$PUBLIC_SUBNET" ]; then
+        log "ctf-public already exists ($CURRENT_SUBNET)."
+    else
+        warn "ctf-public already exists with subnet $CURRENT_SUBNET, not $PUBLIC_SUBNET."
+        warn "A /24 fits only about 124 instances. To recreate it, stop every instance, then run"
+        warn "  docker stack rm ctf && sleep 15 && docker network rm ctf-public"
+        warn "and re-run this script."
+    fi
+else
+    log "Creating ctf-public ($PUBLIC_SUBNET)..."
+    docker network create --driver overlay --attachable --subnet "$PUBLIC_SUBNET" ctf-public >/dev/null
+fi
 
 # Players get <random>.<domain> links. The suggested answer is what CTFd already
 # runs with, then traefik/.env, then espark.tn. Enter keeps it.

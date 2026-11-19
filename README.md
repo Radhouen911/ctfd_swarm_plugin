@@ -107,8 +107,10 @@ The manual steps below are exactly what it automates, useful if you want to do a
 
 ```
 docker swarm init
-docker network create --driver overlay --attachable ctf-public
+docker network create --driver overlay --attachable --subnet 10.200.0.0/20 ctf-public
 ```
+
+Every challenge uses 2 addresses on `ctf-public`, so the subnet caps how many instances can run at once: Docker's default /24 fits only about 124, and a /20 about 2,000. See `CTF_PUBLIC_SUBNET` in `traefik/.env.example`.
 
 ### 2. Deploy Traefik
 

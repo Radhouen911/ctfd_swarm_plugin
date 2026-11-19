@@ -49,16 +49,6 @@ else
     log "Swarm mode already active."
 fi
 
-# --- 2. Shared overlay network ---------------------------------------------
-
-log "Checking for the ctf-public overlay network..."
-if docker network inspect ctf-public >/dev/null 2>&1; then
-    log "ctf-public already exists."
-else
-    log "Creating ctf-public..."
-    docker network create --driver overlay --attachable ctf-public
-fi
-
 # --- 3. Require a real traefik/.env ----------------------------------------
 
 if [ ! -f "$TRAEFIK_ENV" ]; then
@@ -110,6 +100,29 @@ set -a
 # shellcheck disable=SC1090
 source "$TRAEFIK_ENV"
 set +a
+
+# --- 5b. Shared overlay network ---------------------------------------------
+
+# Every challenge joins ctf-public and uses 2 addresses on it (its service VIP
+# and its container), so the subnet caps how many instances can run at once:
+# Docker's default /24 fits about 124, a /20 about 2,000. An existing network
+# is never changed - recreating it needs every instance stopped first.
+PUBLIC_SUBNET="${CTF_PUBLIC_SUBNET:-10.200.0.0/20}"
+log "Checking for the ctf-public overlay network..."
+if docker network inspect ctf-public >/dev/null 2>&1; then
+    CURRENT_SUBNET="$(docker network inspect ctf-public --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+    if [ "$CURRENT_SUBNET" = "$PUBLIC_SUBNET" ]; then
+        log "ctf-public already exists ($CURRENT_SUBNET)."
+    else
+        warn "ctf-public already exists with subnet $CURRENT_SUBNET, not $PUBLIC_SUBNET."
+        warn "A /24 fits only about 124 instances. To recreate it, stop every instance, then run"
+        warn "  docker stack rm ctf && sleep 15 && docker network rm ctf-public"
+        warn "and re-run this script."
+    fi
+else
+    log "Creating ctf-public ($PUBLIC_SUBNET)..."
+    docker network create --driver overlay --attachable --subnet "$PUBLIC_SUBNET" ctf-public
+fi
 
 # --- 5a. Challenge domain ---------------------------------------------------
 
