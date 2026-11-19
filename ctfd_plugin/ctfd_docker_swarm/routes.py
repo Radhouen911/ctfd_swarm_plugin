@@ -135,7 +135,7 @@ def _rate_limit_response(retry_after: int, level: int):
     return response, 429
 
 
-def ratelimit_by_team(limit: int, interval: int):
+def ratelimit_by_team(limit: int, interval: int, escalate: bool = True):
     """
     CTFd's own CTFd.utils.decorators.ratelimit keys by IP address, which
     is right for the pre-auth routes it's used on elsewhere in CTFd
@@ -161,25 +161,28 @@ def ratelimit_by_team(limit: int, interval: int):
     (_INCREMENT_WINDOW_SCRIPT), so a counter can't be left without an
     expiry.
 
-    Requests that exceed the normal window receive an escalating Redis-backed
-    cooldown: 5, 10, 20, 40, then 60 seconds. Repeated requests while
-    blocked increase the penalty level. The penalty state expires after five
-    quiet minutes.
+    With escalate=True (Spawn, Stop), requests that exceed the normal window
+    receive an escalating Redis-backed cooldown: 5, 10, 20, 40, then 60
+    seconds. Repeated requests while blocked increase the penalty level. The
+    penalty state expires after five quiet minutes. With escalate=False
+    (Status, which the panel calls on every challenge open), a request over
+    the limit just gets a 429 until the current window ends.
+
+    Counts every request to the wrapped route, whatever its method. It used
+    to skip anything but POST, which is why the GET status route couldn't be
+    limited.
     """
 
     def decorator(f):
         @functools.wraps(f)
         def wrapped(*args, **kwargs):
-            if request.method != "POST":
-                return f(*args, **kwargs)
-
             team_id = _team_id_for_current_user()
             user_id = get_current_user().id
             key = f"swarm_rl:{user_id}:{team_id}:{request.endpoint}"
             _, redis_client, key_prefix = _redis_backend()
             blocked_key = f"{key_prefix}{key}:blocked"
 
-            if redis_client.exists(blocked_key):
+            if escalate and redis_client.exists(blocked_key):
                 retry_after, penalty_level = _record_rate_limit_violation(key)
                 return _rate_limit_response(retry_after, penalty_level)
 
@@ -193,6 +196,10 @@ def ratelimit_by_team(limit: int, interval: int):
             )
 
             if current > limit:
+                if not escalate:
+                    # No penalty: wait out what's left of this window.
+                    retry_after = max(int(redis_client.ttl(key_prefix + key)), 1)
+                    return _rate_limit_response(retry_after, 0)
                 retry_after, penalty_level = _record_rate_limit_violation(key)
                 return _rate_limit_response(retry_after, penalty_level)
 
@@ -295,6 +302,10 @@ def swarm_stop(challenge_id):
 
 @swarm_bp.route("/swarm/status/<int:challenge_id>", methods=["GET"])
 @authed_only
+# Each status request is a Docker API call through the socket proxy, so a
+# player looping on it loaded Docker for everyone (measured: 89/s from one
+# player, all 200). 30 per 10s is far above what opening challenges needs.
+@ratelimit_by_team(limit=30, interval=10, escalate=False)
 def swarm_status(challenge_id):
     team_id = _team_id_for_current_user()
     try:
