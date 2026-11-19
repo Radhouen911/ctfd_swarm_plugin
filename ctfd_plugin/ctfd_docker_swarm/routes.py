@@ -56,6 +56,20 @@ end
 return {cooldown, level}
 """
 
+# Count a request and start the window in one step. INCR and EXPIRE used to be
+# two calls, and a failure between them (a crash, a Redis timeout) left a
+# counter with no expiry: measured, the player was still blocked 75s later, for
+# good. Setting the expiry whenever the counter has none also repairs counters
+# the old code left that way, so a player stuck like that recovers. A counter
+# that already has an expiry keeps it, so later requests never extend the window.
+_INCREMENT_WINDOW_SCRIPT = """
+local current = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return current
+"""
+
 
 def _team_id_for_current_user() -> int:
     """
@@ -132,25 +146,20 @@ def ratelimit_by_team(limit: int, interval: int):
     same NAT/PAT (e.g. a university network) shares one limit, so one
     team spam-clicking could 429 unrelated teams on the same network.
 
-    Keyed by BOTH user_id and team_id, not team_id alone: team_id alone
-    lets one account exhaust the whole team's budget on its own without
-    being individually slowed down (a single compromised/scripted
-    account can spam as fast as the team-wide limit allows), while
-    user_id alone would let every member of a team spam independently
-    and multiply the effective load on Docker. Combining both means an
-    individual account is capped, and the team as a whole is separately
-    capped too.
+    One counter per player and endpoint (the key holds both user_id and
+    team_id, but it's a single counter), so each player has their own
+    budget and a team of N gets N times one player's. There is no separate
+    team-wide counter: owner's decision (review item 9.1), since only web
+    challenges are instanced and a whole team hammering the instancer is
+    rare.
 
-    Uses cache.inc() (Redis INCR, atomic on the server) instead of a
-    plain get()-then-set(). A get()-then-set() has a window between the
-    read and the write where multiple concurrent requests (CTFd runs
-    several gunicorn workers) can all read the same pre-increment value
-    and all pass the check before any of them has written back - INCR is
-    a single atomic operation on Redis itself, so concurrent callers are
-    serialized into distinct, correct counts with no such window.
-    Verified by hand against a real Redis: 30 genuinely concurrent
-    requests at limit=5 produced exactly 5 allowed and 30 distinct,
-    non-duplicate counter values.
+    Counts with Redis INCR, atomic on the server, instead of get-then-set,
+    which lets concurrent requests read the same value and all pass.
+    Verified by hand against a real Redis: 30 genuinely concurrent requests
+    at limit=5 produced exactly 5 allowed and 30 distinct counter values.
+    INCR and the window's EXPIRE run in one Lua script
+    (_INCREMENT_WINDOW_SCRIPT), so a counter can't be left without an
+    expiry.
 
     Requests that exceed the normal window receive an escalating Redis-backed
     cooldown: 5, 10, 20, 40, then 60 seconds. Repeated requests while
@@ -174,28 +183,14 @@ def ratelimit_by_team(limit: int, interval: int):
                 retry_after, penalty_level = _record_rate_limit_violation(key)
                 return _rate_limit_response(retry_after, penalty_level)
 
-            # INCR (cache.inc) auto-creates a missing key at 0 before
-            # incrementing - no separate seed call needed. Found by hand:
-            # an earlier version pre-seeded with cache.add(key, 0, ...),
-            # but add()/set() store values through cachelib's serializer
-            # (pickle), not as a plain integer string, so a real INCR on
-            # that key failed with "value is not an integer or out of
-            # range". Setting the TTL afterwards has the same problem if
-            # done via cache.set() (it would re-serialize and corrupt the
-            # counter for the next INCR), so it's done via the raw redis
-            # client INCR itself already uses - only on the request that
-            # actually created the key (current == 1), so later requests
-            # within an already-running window never reset its expiry.
-            current = cache.inc(key)
-            if current == 1:
-                # cache is a flask_caching.Cache wrapper; the actual
-                # backend (cachelib's RedisCache, confirmed from the
-                # traceback that led to this fix) lives on cache.cache,
-                # not on cache itself - confirmed by reading
-                # flask_caching's source, which forwards get/set/add/etc.
-                # to self.cache.<method> the same way.
-                _, redis_client, key_prefix = _redis_backend()
-                redis_client.expire(key_prefix + key, interval)
+            # On the raw Redis client, not cache.set()/add(): those store
+            # values through cachelib's pickle serializer, and INCR on such a
+            # value fails with "value is not an integer or out of range"
+            # (found by hand). cache.inc() wrote the same key, key_prefix + key,
+            # so counters from before this change keep working.
+            current = redis_client.eval(
+                _INCREMENT_WINDOW_SCRIPT, 1, key_prefix + key, interval
+            )
 
             if current > limit:
                 retry_after, penalty_level = _record_rate_limit_violation(key)
