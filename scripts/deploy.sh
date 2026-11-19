@@ -78,6 +78,8 @@ if [[ "$HTTPS_CONFIRM" =~ ^[Yy]$ ]]; then
     log "    taken by something else on the host."
     log "  CTF_CERTS_DIR - a directory that already contains wildcard.crt and"
     log "    wildcard.key for your base domain."
+    log "  CTF_TRAEFIK_DASHBOARD_HOST - the hostname Traefik's dashboard answers"
+    log "    on, under your base domain so the wildcard cert covers it."
 else
     log "Will deploy docker-stack.yml (HTTP only). You can switch to HTTPS later -"
     log "see docker-stack.ssl.yml and CTF_HTTPS_ENABLED in traefik/.env.example."
@@ -118,6 +120,9 @@ if [ "$HTTPS_ENABLED" = true ]; then
     fi
     if [ -z "${CTF_PUBLIC_HTTPS_PORT:-}" ]; then
         die "HTTPS was requested but CTF_PUBLIC_HTTPS_PORT is not set in traefik/.env."
+    fi
+    if [ -z "${CTF_TRAEFIK_DASHBOARD_HOST:-}" ]; then
+        die "HTTPS was requested but CTF_TRAEFIK_DASHBOARD_HOST is not set in traefik/.env."
     fi
     log "Deploying the Traefik stack with HTTPS (docker-stack.ssl.yml + docker-stack.certs.yml)..."
     docker stack deploy -c "$TRAEFIK_STACK_SSL" -c "$TRAEFIK_STACK_CERTS" ctf
@@ -246,7 +251,18 @@ fi
 # --- 10. Smoke test + summary -----------------------------------------------
 
 PUBLIC_PORT="${CTF_PUBLIC_PORT:-80}"
-DASHBOARD_PORT="${CTF_TRAEFIK_DASHBOARD_PORT:-8080}"
+if [ "$HTTPS_ENABLED" = true ]; then
+    DASHBOARD_PORT="${CTF_TRAEFIK_DASHBOARD_HTTPS_PORT:-2053}"
+    DASHBOARD_URL="https://$CTF_TRAEFIK_DASHBOARD_HOST:$DASHBOARD_PORT/dashboard/"
+    # Send the dashboard hostname to this machine, so the Host rule and SNI
+    # match without depending on DNS. -k because the origin cert may be a
+    # Cloudflare Origin CA cert curl doesn't trust; this checks routing only.
+    DASHBOARD_CURL=(-k --resolve "$CTF_TRAEFIK_DASHBOARD_HOST:$DASHBOARD_PORT:127.0.0.1" "$DASHBOARD_URL")
+else
+    DASHBOARD_PORT="${CTF_TRAEFIK_DASHBOARD_PORT:-8080}"
+    DASHBOARD_URL="http://localhost:$DASHBOARD_PORT/dashboard/"
+    DASHBOARD_CURL=("$DASHBOARD_URL")
+fi
 
 log "Smoke-testing Traefik on port $PUBLIC_PORT..."
 if curl -s -o /dev/null -m 5 "http://localhost:$PUBLIC_PORT/"; then
@@ -255,9 +271,24 @@ else
     warn "Traefik did not respond on port $PUBLIC_PORT within 5s - check 'docker service logs ctf_traefik'."
 fi
 
+# 401 means the dashboard router matched and is asking for the login. Traefik
+# reads the Swarm labels every 15s, so give it up to about 30s.
+log "Smoke-testing Traefik's dashboard on port $DASHBOARD_PORT..."
+DASHBOARD_CODE=000
+for _ in $(seq 1 10); do
+    DASHBOARD_CODE="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${DASHBOARD_CURL[@]}" || true)"
+    [ "$DASHBOARD_CODE" = 401 ] && break
+    sleep 3
+done
+if [ "$DASHBOARD_CODE" = 401 ]; then
+    log "Dashboard answered with its login prompt."
+else
+    warn "Dashboard returned $DASHBOARD_CODE instead of 401 - check 'docker service logs ctf_traefik'."
+fi
+
 echo
 log "Done."
-log "Traefik's dashboard: http://localhost:$DASHBOARD_PORT/dashboard/  (login required)"
+log "Traefik's dashboard: $DASHBOARD_URL  (login required)"
 log "Challenge traffic (HTTP): http://localhost:$PUBLIC_PORT/"
 if [ "$HTTPS_ENABLED" = true ]; then
     log "Challenge traffic (HTTPS): https://localhost:${CTF_PUBLIC_HTTPS_PORT}/"

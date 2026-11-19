@@ -127,6 +127,7 @@ if [ "$HTTPS_ENABLED" = true ]; then
     [ -f "$CTF_CERTS_DIR/wildcard.crt" ] || die "Missing $CTF_CERTS_DIR/wildcard.crt"
     [ -f "$CTF_CERTS_DIR/wildcard.key" ] || die "Missing $CTF_CERTS_DIR/wildcard.key"
     [ -n "${CTF_PUBLIC_HTTPS_PORT:-}" ] || die "HTTPS requires CTF_PUBLIC_HTTPS_PORT."
+    [ -n "${CTF_TRAEFIK_DASHBOARD_HOST:-}" ] || die "HTTPS requires CTF_TRAEFIK_DASHBOARD_HOST in traefik/.env."
     docker stack deploy -c "$TRAEFIK_STACK_SSL" -c "$TRAEFIK_STACK_CERTS" ctf
 else
     docker stack deploy -c "$TRAEFIK_STACK" ctf

@@ -137,7 +137,7 @@ set -a; source traefik/.env; set +a
 docker stack deploy -c traefik/docker-stack.yml ctf
 ```
 
-Challenge traffic goes through `CTF_PUBLIC_PORT`. Traefik's own dashboard (not CTFd's admin panel) is on `CTF_TRAEFIK_DASHBOARD_PORT`, behind login.
+Challenge traffic goes through `CTF_PUBLIC_PORT`. Traefik's own dashboard (not CTFd's admin panel) is on `CTF_TRAEFIK_DASHBOARD_PORT`, behind login. With `docker-stack.ssl.yml` it moves to `https://<CTF_TRAEFIK_DASHBOARD_HOST>:<CTF_TRAEFIK_DASHBOARD_HTTPS_PORT>/dashboard/` instead.
 
 #### Optional: HTTPS for challenge traffic
 
@@ -243,7 +243,9 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_HTTPS_ENABLED` | `true` only when Traefik is deployed with `docker-stack.ssl.yml`. Switches challenge links to `https://` and adds a TLS router per challenge. | CTFd's `docker-compose.yml` |
 | `CTF_PUBLIC_HTTPS_PORT` | Host port for challenge traffic (HTTPS), only used with `docker-stack.ssl.yml`. | Traefik's `.env` **and** CTFd's `docker-compose.yml` (when `CTF_HTTPS_ENABLED=true`) |
 | `CTF_CERTS_DIR` | Host directory holding `wildcard.crt`/`wildcard.key`, only used with `docker-stack.ssl.yml` + `docker-stack.certs.yml`. | Traefik's `.env` |
-| `CTF_TRAEFIK_DASHBOARD_PORT` | Host port for Traefik's own dashboard (not CTFd's admin panel). | Traefik's `.env` |
+| `CTF_TRAEFIK_DASHBOARD_PORT` | Host port for Traefik's own dashboard (not CTFd's admin panel) on the HTTP-only stack, plain HTTP. | Traefik's `.env` |
+| `CTF_TRAEFIK_DASHBOARD_HTTPS_PORT` | Host port for the dashboard over HTTPS, only used with `docker-stack.ssl.yml`. Default `2053`, a Cloudflare-proxied port. | Traefik's `.env` |
+| `CTF_TRAEFIK_DASHBOARD_HOST` | Hostname the dashboard answers on with `docker-stack.ssl.yml`, e.g. a hard-to-guess name under your base domain. Required there: the deploy stops without it. | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_AUTH` | Traefik dashboard login, htpasswd/bcrypt format. | Traefik's `.env` |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. | CTFd's `docker-compose.yml` |

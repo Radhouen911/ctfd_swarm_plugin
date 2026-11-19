@@ -15,6 +15,10 @@ version: "3.8"
 # - CTF_CERTS_DIR set in traefik/.env, pointing at a directory containing
 #   wildcard.crt and wildcard.key for *.<your base domain>. See
 #   traefik/dynamic/tls.yml for exactly how these are referenced.
+# - CTF_TRAEFIK_DASHBOARD_HOST set in traefik/.env, a hostname under the
+#   wildcard cert (e.g. a hard-to-guess name under your base domain). The
+#   dashboard answers only for that host, over HTTPS, on
+#   CTF_TRAEFIK_DASHBOARD_HTTPS_PORT (default 2053, a Cloudflare HTTPS port).
 #
 # To go back to HTTP-only, redeploy docker-stack.yml instead - Swarm will
 # replace this service definition with that one.
@@ -43,7 +47,7 @@ services:
         published: ${CTF_PUBLIC_HTTPS_PORT:-8443}
         mode: host
       - target: 8080
-        published: ${CTF_TRAEFIK_DASHBOARD_PORT:-8080}
+        published: ${CTF_TRAEFIK_DASHBOARD_HTTPS_PORT:-2053}
         mode: host
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock:ro"
@@ -56,7 +60,10 @@ services:
           - node.role == manager
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.dashboard.rule=PathPrefix(`/`)"
+        # Only the dashboard hostname matches, and only over HTTPS, so the
+        # login never travels in plain text. Deploy stops if the host is unset.
+        - "traefik.http.routers.dashboard.rule=Host(`${CTF_TRAEFIK_DASHBOARD_HOST:?set CTF_TRAEFIK_DASHBOARD_HOST in traefik/.env}`)"
+        - "traefik.http.routers.dashboard.tls=true"
         - "traefik.http.routers.dashboard.entrypoints=dashboard"
         - "traefik.http.routers.dashboard.service=api@internal"
         - "traefik.http.routers.dashboard.middlewares=dashboard-auth"
