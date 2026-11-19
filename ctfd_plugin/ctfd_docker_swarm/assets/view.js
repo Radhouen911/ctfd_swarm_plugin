@@ -16,7 +16,9 @@ CTFd._internal.challenge.postRender = function() {};
 // CTFd renders the modal, since it doesn't depend on CTFd calling
 // anything of ours.
 
-var swarmTimers = {};
+// Kept across re-runs of this file (see the guard below), so a countdown started
+// by an earlier open can still be stopped.
+var swarmTimers = window.swarmTimers || (window.swarmTimers = {});
 
 function swarmRequest(path, method) {
   return fetch(window.init.urlRoot + path, {
@@ -130,90 +132,101 @@ function swarmRefreshStatus(panel) {
   });
 }
 
-document.addEventListener("click", function (event) {
-  var spawnBtn = event.target.closest(".swarm-spawn-btn");
-  if (spawnBtn) {
-    var panel = spawnBtn.closest(".swarm-instance-panel");
-    var challengeId = panel.dataset.challengeId;
-    spawnBtn.disabled = true;
-    swarmRequest("/swarm/spawn/" + challengeId, "POST")
-      .then(function (data) {
-        if (data.success) {
-          swarmRenderInstance(panel, data.instance);
-        } else {
-          // CTFd's own @ratelimit decorator returns {code, message}, not
-          // our {success, error} shape - check for it explicitly so a
-          // spam-clicked spawn shows the real "too many requests" text
-          // instead of a generic fallback.
-          swarmShowError(panel, data.error || data.message || "Failed to spawn instance.");
-        }
-      })
-      .catch(function () {
-        swarmShowError(panel, "Could not contact the challenge service. Please try again.");
-      })
-      .finally(function () {
-        spawnBtn.disabled = false;
-      });
-    return;
-  }
+// CTFd's theme runs this file again every time a challenge opens: it removes
+// the old <script> tag and inserts a new one. Removing the tag does not remove
+// the listeners its code added, so without this guard every open stacked
+// another click handler, and one Spawn click sent one POST per earlier open
+// (6 opens: 6 POSTs, the 6th rate limited). Register them once per page. The
+// CTFd._internal.challenge assignments above stay outside the guard, because
+// the theme resets that object on each open.
+if (!window.swarmViewWired) {
+  window.swarmViewWired = true;
 
-  var stopBtn = event.target.closest(".swarm-stop-btn");
-  if (stopBtn) {
-    var panel = stopBtn.closest(".swarm-instance-panel");
-    var challengeId = panel.dataset.challengeId;
-    stopBtn.disabled = true;
-    swarmRequest("/swarm/stop/" + challengeId, "POST")
-      .then(function (data) {
-        if (data.success) {
-          swarmRenderInstance(panel, null);
-        } else {
-          swarmShowError(panel, data.error || data.message || "Failed to stop instance.");
-        }
-      })
-      .catch(function () {
-        swarmShowError(panel, "Could not contact the challenge service. Please try again.");
-      })
-      .finally(function () {
-        stopBtn.disabled = false;
-      });
-    return;
-  }
-});
+  document.addEventListener("click", function (event) {
+    var spawnBtn = event.target.closest(".swarm-spawn-btn");
+    if (spawnBtn) {
+      var panel = spawnBtn.closest(".swarm-instance-panel");
+      var challengeId = panel.dataset.challengeId;
+      spawnBtn.disabled = true;
+      swarmRequest("/swarm/spawn/" + challengeId, "POST")
+        .then(function (data) {
+          if (data.success) {
+            swarmRenderInstance(panel, data.instance);
+          } else {
+            // CTFd's own @ratelimit decorator returns {code, message}, not
+            // our {success, error} shape - check for it explicitly so a
+            // spam-clicked spawn shows the real "too many requests" text
+            // instead of a generic fallback.
+            swarmShowError(panel, data.error || data.message || "Failed to spawn instance.");
+          }
+        })
+        .catch(function () {
+          swarmShowError(panel, "Could not contact the challenge service. Please try again.");
+        })
+        .finally(function () {
+          spawnBtn.disabled = false;
+        });
+      return;
+    }
 
-// The panel exists in the DOM as soon as the challenge modal's HTML is
-// inserted, regardless of Alpine's own init timing, so a MutationObserver
-// watching for it appearing/disappearing is a reliable way to trigger the
-// initial status check (and stop the countdown timer on close) without
-// depending on any CTFd-specific lifecycle hook.
-new MutationObserver(function (mutations) {
-  mutations.forEach(function (mutation) {
-    mutation.addedNodes.forEach(function (node) {
-      if (node.nodeType !== 1) return;
-      var panels = node.classList && node.classList.contains("swarm-instance-panel")
-        ? [node]
-        : node.querySelectorAll
-        ? node.querySelectorAll(".swarm-instance-panel")
-        : [];
-      panels.forEach(function (panel) {
-        if (panel.dataset.swarmStatusChecked) return;
-        panel.dataset.swarmStatusChecked = "true";
-        swarmRefreshStatus(panel);
-      });
-    });
-
-    mutation.removedNodes.forEach(function (node) {
-      if (node.nodeType !== 1) return;
-      var panels = node.classList && node.classList.contains("swarm-instance-panel")
-        ? [node]
-        : node.querySelectorAll
-        ? node.querySelectorAll(".swarm-instance-panel")
-        : [];
-      panels.forEach(function (panel) {
-        swarmStopCountdown(panel.dataset.challengeId);
-      });
-    });
+    var stopBtn = event.target.closest(".swarm-stop-btn");
+    if (stopBtn) {
+      var panel = stopBtn.closest(".swarm-instance-panel");
+      var challengeId = panel.dataset.challengeId;
+      stopBtn.disabled = true;
+      swarmRequest("/swarm/stop/" + challengeId, "POST")
+        .then(function (data) {
+          if (data.success) {
+            swarmRenderInstance(panel, null);
+          } else {
+            swarmShowError(panel, data.error || data.message || "Failed to stop instance.");
+          }
+        })
+        .catch(function () {
+          swarmShowError(panel, "Could not contact the challenge service. Please try again.");
+        })
+        .finally(function () {
+          stopBtn.disabled = false;
+        });
+      return;
+    }
   });
-}).observe(document.body, { childList: true, subtree: true });
+
+  // The panel exists in the DOM as soon as the challenge modal's HTML is
+  // inserted, regardless of Alpine's own init timing, so a MutationObserver
+  // watching for it appearing/disappearing is a reliable way to trigger the
+  // initial status check (and stop the countdown timer on close) without
+  // depending on any CTFd-specific lifecycle hook.
+  new MutationObserver(function (mutations) {
+    mutations.forEach(function (mutation) {
+      mutation.addedNodes.forEach(function (node) {
+        if (node.nodeType !== 1) return;
+        var panels = node.classList && node.classList.contains("swarm-instance-panel")
+          ? [node]
+          : node.querySelectorAll
+          ? node.querySelectorAll(".swarm-instance-panel")
+          : [];
+        panels.forEach(function (panel) {
+          if (panel.dataset.swarmStatusChecked) return;
+          panel.dataset.swarmStatusChecked = "true";
+          swarmRefreshStatus(panel);
+        });
+      });
+
+      mutation.removedNodes.forEach(function (node) {
+        if (node.nodeType !== 1) return;
+        var panels = node.classList && node.classList.contains("swarm-instance-panel")
+          ? [node]
+          : node.querySelectorAll
+          ? node.querySelectorAll(".swarm-instance-panel")
+          : [];
+        panels.forEach(function (panel) {
+          swarmStopCountdown(panel.dataset.challengeId);
+        });
+      });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
+}
 
 CTFd._internal.challenge.submit = function(preview) {
   var challenge_id = parseInt(CTFd.lib.$("#challenge-id").val());
