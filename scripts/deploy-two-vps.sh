@@ -121,6 +121,19 @@ set -a
 source "$TRAEFIK_ENV"
 set +a
 
+# Players get <random>.<domain> links. The suggested answer is what CTFd already
+# runs with, then traefik/.env, then espark.tn. Enter keeps it.
+COMPOSE_FILE="$CTFD_DIR/docker-compose.yml"
+CURRENT_DOMAIN="$("$YQ" e '(.services.ctfd.environment // [])[] | select(test("^CTF_BASE_DOMAIN=")) | sub("^CTF_BASE_DOMAIN="; "")' "$COMPOSE_FILE" | head -n 1)"
+DEFAULT_DOMAIN="${CURRENT_DOMAIN:-${CTF_BASE_DOMAIN:-espark.tn}}"
+while true; do
+    read -r -p "$(printf '\033[1;33m[deploy-2vps]\033[0m Challenge domain, players get <random>.<domain> [%s]: ' "$DEFAULT_DOMAIN")" DOMAIN_INPUT
+    CTF_BASE_DOMAIN="$(printf '%s' "${DOMAIN_INPUT:-$DEFAULT_DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+    [[ "$CTF_BASE_DOMAIN" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] && break
+    warn "'$CTF_BASE_DOMAIN' is not a domain name like espark.tn. Try again."
+done
+log "Challenge domain: $CTF_BASE_DOMAIN"
+
 if [ "$HTTPS_ENABLED" = true ]; then
     [ -n "${CTF_CERTS_DIR:-}" ] || die "HTTPS requires CTF_CERTS_DIR in traefik/.env."
     [ -d "$CTF_CERTS_DIR" ] || die "Certificate directory does not exist: $CTF_CERTS_DIR"
@@ -128,6 +141,14 @@ if [ "$HTTPS_ENABLED" = true ]; then
     [ -f "$CTF_CERTS_DIR/wildcard.key" ] || die "Missing $CTF_CERTS_DIR/wildcard.key"
     [ -n "${CTF_PUBLIC_HTTPS_PORT:-}" ] || die "HTTPS requires CTF_PUBLIC_HTTPS_PORT."
     [ -n "${CTF_TRAEFIK_DASHBOARD_HOST:-}" ] || die "HTTPS requires CTF_TRAEFIK_DASHBOARD_HOST in traefik/.env."
+    # Warnings only: the deploy still works, but browsers will show cert errors.
+    if ! openssl x509 -in "$CTF_CERTS_DIR/wildcard.crt" -noout -ext subjectAltName 2>/dev/null | grep -qF "DNS:*.$CTF_BASE_DOMAIN"; then
+        warn "Could not confirm wildcard.crt covers *.$CTF_BASE_DOMAIN - challenge links may show a certificate error."
+    fi
+    case "$CTF_TRAEFIK_DASHBOARD_HOST" in
+        *."$CTF_BASE_DOMAIN") ;;
+        *) warn "CTF_TRAEFIK_DASHBOARD_HOST ($CTF_TRAEFIK_DASHBOARD_HOST) is not under $CTF_BASE_DOMAIN, so the wildcard cert may not cover it." ;;
+    esac
     docker stack deploy -c "$TRAEFIK_STACK_SSL" -c "$TRAEFIK_STACK_CERTS" ctf
 else
     docker stack deploy -c "$TRAEFIK_STACK" ctf
@@ -167,7 +188,13 @@ add_ctfd_env() {
 }
 
 add_ctfd_env "DOCKER_HOST" "tcp://docker-proxy:2375"
-add_ctfd_env "CTF_BASE_DOMAIN" "${CTF_BASE_DOMAIN:-chal.ctf}"
+# Replaced, not only added, so a domain changed at the prompt takes effect.
+if [ -z "$CURRENT_DOMAIN" ]; then
+    add_ctfd_env "CTF_BASE_DOMAIN" "$CTF_BASE_DOMAIN"
+elif [ "$CURRENT_DOMAIN" != "$CTF_BASE_DOMAIN" ]; then
+    log "Changing CTF_BASE_DOMAIN on the ctfd service from $CURRENT_DOMAIN to $CTF_BASE_DOMAIN."
+    VALUE="CTF_BASE_DOMAIN=$CTF_BASE_DOMAIN" "$YQ" -i '(.services.ctfd.environment[] | select(test("^CTF_BASE_DOMAIN="))) = strenv(VALUE)' "$COMPOSE_FILE"
+fi
 add_ctfd_env "CTF_SWARM_WORKER_CONSTRAINT" "$WORKER_CONSTRAINT"
 add_ctfd_env "CTF_MAX_CONCURRENT_INSTANCES" "${CTF_MAX_CONCURRENT_INSTANCES:-20}"
 add_ctfd_env "CTF_MAX_INSTANCES_PER_TEAM" "${CTF_MAX_INSTANCES_PER_TEAM:-3}"
