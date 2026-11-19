@@ -134,10 +134,40 @@ else
     docker network create --driver overlay --attachable --subnet "$PUBLIC_SUBNET" ctf-public >/dev/null
 fi
 
+COMPOSE_FILE="$CTFD_DIR/docker-compose.yml"
+
+# Value of KEY on the ctfd service in CTFd's compose file, or empty.
+ctfd_env_value() {
+    KEY="$1" "$YQ" e '(.services.ctfd.environment // [])[] | select(test("^" + strenv(KEY) + "=")) | sub("^" + strenv(KEY) + "="; "")' "$COMPOSE_FILE" | head -n 1
+}
+
+# Set KEY=VALUE on the ctfd service: added if missing, replaced in place if
+# different, so an answer changed at a prompt takes effect on a redeploy.
+set_ctfd_env() {
+    local key="$1" value="$2" current
+    current="$(ctfd_env_value "$key")"
+    if [ -z "$current" ]; then
+        add_ctfd_env "$key" "$value"
+    elif [ "$current" != "$value" ]; then
+        log "Changing $key on the ctfd service from $current to $value."
+        KEY="$key" VALUE="$key=$value" "$YQ" -i '(.services.ctfd.environment[] | select(test("^" + strenv(KEY) + "="))) = strenv(VALUE)' "$COMPOSE_FILE"
+    fi
+}
+
+# Ask until the answer is a whole number of at least 1; Enter keeps DEFAULT.
+ask_count() {
+    local question="$1" default="$2" answer
+    while true; do
+        read -r -p "$(printf '\033[1;33m[deploy-2vps]\033[0m %s [%s]: ' "$question" "$default")" answer
+        answer="${answer:-$default}"
+        [[ "$answer" =~ ^[1-9][0-9]*$ ]] && { printf '%s' "$answer"; return; }
+        warn "'$answer' is not a whole number of at least 1. Try again." >&2
+    done
+}
+
 # Players get <random>.<domain> links. The suggested answer is what CTFd already
 # runs with, then traefik/.env, then espark.tn. Enter keeps it.
-COMPOSE_FILE="$CTFD_DIR/docker-compose.yml"
-CURRENT_DOMAIN="$("$YQ" e '(.services.ctfd.environment // [])[] | select(test("^CTF_BASE_DOMAIN=")) | sub("^CTF_BASE_DOMAIN="; "")' "$COMPOSE_FILE" | head -n 1)"
+CURRENT_DOMAIN="$(ctfd_env_value CTF_BASE_DOMAIN)"
 DEFAULT_DOMAIN="${CURRENT_DOMAIN:-${CTF_BASE_DOMAIN:-espark.tn}}"
 while true; do
     read -r -p "$(printf '\033[1;33m[deploy-2vps]\033[0m Challenge domain, players get <random>.<domain> [%s]: ' "$DEFAULT_DOMAIN")" DOMAIN_INPUT
@@ -146,6 +176,28 @@ while true; do
     warn "'$CTF_BASE_DOMAIN' is not a domain name like espark.tn. Try again."
 done
 log "Challenge domain: $CTF_BASE_DOMAIN"
+
+# How many instances may run at once, in total and per team. The suggested
+# answers are what CTFd already runs with, then traefik/.env, then the plugin's
+# defaults. Challenges run on the worker (VPS 2), so size the total cap to its
+# memory: each instance may use up to its challenge's limit (256 MB unless set).
+MEM_BYTES="$(docker node inspect "$WORKER_NODE_ID" --format '{{.Description.Resources.MemoryBytes}}')"
+log "The worker has $((MEM_BYTES / 1073741824)) GB of memory. At 256 MB per instance, 80% of it fits about $((MEM_BYTES * 8 / 10 / 268435456)) instances."
+CURRENT_MAX_TOTAL="$(ctfd_env_value CTF_MAX_CONCURRENT_INSTANCES)"
+CURRENT_MAX_TEAM="$(ctfd_env_value CTF_MAX_INSTANCES_PER_TEAM)"
+CTF_MAX_CONCURRENT_INSTANCES="$(ask_count "Most instances running at once, all teams together" "${CURRENT_MAX_TOTAL:-${CTF_MAX_CONCURRENT_INSTANCES:-150}}")"
+CTF_MAX_INSTANCES_PER_TEAM="$(ask_count "Most instances per team" "${CURRENT_MAX_TEAM:-${CTF_MAX_INSTANCES_PER_TEAM:-3}}")"
+log "Instance caps: $CTF_MAX_CONCURRENT_INSTANCES in total, $CTF_MAX_INSTANCES_PER_TEAM per team."
+if [ "$CTF_MAX_INSTANCES_PER_TEAM" -gt "$CTF_MAX_CONCURRENT_INSTANCES" ]; then
+    warn "The per-team cap is above the total cap, so the total cap is what limits a team."
+fi
+# Each instance uses 2 addresses on ctf-public, plus 1 per node and 2 for Traefik.
+PUBLIC_PREFIX="$(docker network inspect ctf-public --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' | cut -d/ -f2)"
+NODE_COUNT="$(docker node ls -q | wc -l)"
+PUBLIC_CAPACITY=$(( ((1 << (32 - PUBLIC_PREFIX)) - 3 - NODE_COUNT - 2) / 2 ))
+if [ "$CTF_MAX_CONCURRENT_INSTANCES" -gt "$PUBLIC_CAPACITY" ]; then
+    warn "ctf-public (a /$PUBLIC_PREFIX) fits only about $PUBLIC_CAPACITY instances, below the cap of $CTF_MAX_CONCURRENT_INSTANCES. Spawns past that will fail - recreate ctf-public (see above)."
+fi
 
 if [ "$HTTPS_ENABLED" = true ]; then
     [ -n "${CTF_CERTS_DIR:-}" ] || die "HTTPS requires CTF_CERTS_DIR in traefik/.env."
@@ -201,16 +253,11 @@ add_ctfd_env() {
 }
 
 add_ctfd_env "DOCKER_HOST" "tcp://docker-proxy:2375"
-# Replaced, not only added, so a domain changed at the prompt takes effect.
-if [ -z "$CURRENT_DOMAIN" ]; then
-    add_ctfd_env "CTF_BASE_DOMAIN" "$CTF_BASE_DOMAIN"
-elif [ "$CURRENT_DOMAIN" != "$CTF_BASE_DOMAIN" ]; then
-    log "Changing CTF_BASE_DOMAIN on the ctfd service from $CURRENT_DOMAIN to $CTF_BASE_DOMAIN."
-    VALUE="CTF_BASE_DOMAIN=$CTF_BASE_DOMAIN" "$YQ" -i '(.services.ctfd.environment[] | select(test("^CTF_BASE_DOMAIN="))) = strenv(VALUE)' "$COMPOSE_FILE"
-fi
+# Replaced, not only added, so answers changed at the prompts take effect.
+set_ctfd_env "CTF_BASE_DOMAIN" "$CTF_BASE_DOMAIN"
 add_ctfd_env "CTF_SWARM_WORKER_CONSTRAINT" "$WORKER_CONSTRAINT"
-add_ctfd_env "CTF_MAX_CONCURRENT_INSTANCES" "${CTF_MAX_CONCURRENT_INSTANCES:-20}"
-add_ctfd_env "CTF_MAX_INSTANCES_PER_TEAM" "${CTF_MAX_INSTANCES_PER_TEAM:-3}"
+set_ctfd_env "CTF_MAX_CONCURRENT_INSTANCES" "$CTF_MAX_CONCURRENT_INSTANCES"
+set_ctfd_env "CTF_MAX_INSTANCES_PER_TEAM" "$CTF_MAX_INSTANCES_PER_TEAM"
 if [ "$HTTPS_ENABLED" = true ]; then
     add_ctfd_env "CTF_HTTPS_ENABLED" "true"
     add_ctfd_env "CTF_PUBLIC_HTTPS_PORT" "$CTF_PUBLIC_HTTPS_PORT"

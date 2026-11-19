@@ -250,8 +250,8 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_TRAEFIK_DASHBOARD_HOST` | Hostname the dashboard answers on with `docker-stack.ssl.yml`, e.g. a hard-to-guess name under your base domain. Required there: the deploy stops without it. | Traefik's `.env` |
 | `CTF_TRAEFIK_DASHBOARD_AUTH` | Traefik dashboard login, htpasswd/bcrypt format. | Traefik's `.env` |
 | `CTF_TRAEFIK_INTERNAL_URL` | Where CTFd reaches Traefik's HTTP port to check a new challenge is routed before showing its link. The scripts set `http://host.docker.internal:<CTF_PUBLIC_PORT>` and add `extra_hosts: host.docker.internal:host-gateway` to the ctfd service. | CTFd's `docker-compose.yml` |
-| `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. | CTFd's `docker-compose.yml` |
-| `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. | CTFd's `docker-compose.yml` |
+| `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. Both deploy scripts ask for it (showing the challenge node's memory) and write it here; default 150. | CTFd's `docker-compose.yml` |
+| `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. Asked for the same way; default 3. | CTFd's `docker-compose.yml` |
 
 `traefik/.env` and CTFd's own `docker-compose.yml` are two entirely separate files read by two entirely separate processes - nothing copies one into the other. A variable only listed under "Traefik's `.env`" has no effect if set anywhere else, and vice versa. See `traefik/.env.example`, the only env template in this repo, for details and defaults on each.
 
