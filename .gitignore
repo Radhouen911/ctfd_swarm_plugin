@@ -14,3 +14,6 @@ traefik/certs/
 
 # Local stress-test harness, kept out of the published repo
 scripts/stress_test.py
+
+# Private development log, kept local
+docs/TASKS.md

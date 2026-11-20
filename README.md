@@ -34,9 +34,6 @@ docker-compose file by hand.
 - `scripts/deploy.sh` automates the Quickstart below end to end.
 - `docs/architecture.md` explains how it works, with diagrams (the main
   ones are also under [How it works](#how-it-works) below).
-- `docs/TASKS.md` is the development log: the networking core, then the
-  CTFd integration on top of it, with notes on real bugs found and fixed
-  along the way.
 - `docs/deploy_tasks.md` is the checklist for confirming fixes on a real
   deployment.
 - `traefik/.env.example` documents every deploy-time environment variable.
@@ -68,8 +65,7 @@ Both phases are functionally complete:
   see the Quickstart's HTTPS section.
 
 Verified against a real local CTFd instance and Docker Swarm cluster,
-and deployed to a real VPS behind Cloudflare. See `docs/TASKS.md` for
-the full detailed history.
+and deployed to a real VPS behind Cloudflare.
 
 ## How it works
 
