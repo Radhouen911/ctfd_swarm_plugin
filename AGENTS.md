@@ -67,8 +67,6 @@ still awaiting validation.
 - **Traefik's service spec never changes at runtime.** Challenge containers join
   `ctf-public`, because attaching Traefik to each team network restarted it on every
   spawn. Any isolation redesign has to keep this property.
-- **Containers can reach each other over `ctf-public`.** This is a known tradeoff, and
-  whether to keep it is review item 4 in `TASKS.md`.
 - **CTFd reaches Docker through `docker-socket-proxy`** (`DOCKER_HOST=tcp://docker-proxy:2375`).
 - **Import from `manager.py`, not `interface.py`.** The functions in `interface.py`, also
   re-exported by `swarm_manager/__init__.py`, are stubs that raise `NotImplementedError`.

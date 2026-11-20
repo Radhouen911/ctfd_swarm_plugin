@@ -11,3 +11,6 @@ traefik/certs/
 *.crt
 *.key
 *.pem
+
+# Local stress-test harness, kept out of the published repo
+scripts/stress_test.py

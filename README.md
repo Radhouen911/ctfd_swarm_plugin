@@ -20,8 +20,9 @@ docker-compose file by hand.
   and Traefik logic. It's a plain Python package with no CTFd dependency
   of its own - it's nested inside the plugin only because that's where
   CTFd's plugin loader expects deployable code to live, not because it
-  needs anything CTFd-specific. `swarm_manager/interface.py` is the
-  contract the rest of the plugin talks to.
+  needs anything CTFd-specific. `swarm_manager/manager.py` has the real
+  `spawn`/`stop`/`status`/`list_instances`; `swarm_manager/interface.py`
+  holds the shared types and errors.
 - `traefik/` has the Traefik stack file that deploys Traefik as a Swarm
   service, doing subdomain-based routing to challenge instances.
 - `tests/` has unit and integration tests, run with `pytest` (from the
@@ -31,9 +32,13 @@ docker-compose file by hand.
   directly (spawn/status/stop/list), no CTFd needed - useful for testing
   that layer in isolation.
 - `scripts/deploy.sh` automates the Quickstart below end to end.
-- `docs/TASKS.md` breaks the work down into two phases, first the
-  networking core, then the CTFd integration on top of it, with detailed
-  notes on real bugs found and fixed along the way.
+- `docs/architecture.md` explains how it works, with diagrams (the main
+  ones are also under [How it works](#how-it-works) below).
+- `docs/TASKS.md` is the development log: the networking core, then the
+  CTFd integration on top of it, with notes on real bugs found and fixed
+  along the way.
+- `docs/deploy_tasks.md` is the checklist for confirming fixes on a real
+  deployment.
 - `traefik/.env.example` documents every deploy-time environment variable.
 
 ## Status
@@ -48,9 +53,12 @@ Both phases are functionally complete:
   logarithmic decay), a real Alembic migration, and player-facing
   Spawn/Stop UI with a live countdown.
 - TTL reaper stops expired instances automatically.
-- Per-team and cluster-wide instance caps, plus rate limiting on
-  spawn/stop keyed by team (not IP, so teams sharing a network/NAT don't
-  share a rate limit).
+- Per-team and cluster-wide instance caps, enforced atomically in Redis so
+  a burst of concurrent spawns can't overshoot them.
+- Rate limiting on spawn, stop and status, keyed by player (not IP, so
+  players sharing a network/NAT don't share a rate limit).
+- The player only gets the link once the container is running and Traefik
+  routes its subdomain.
 - Traefik dashboard behind BasicAuth, access logging, and an in-CTFd
   admin page listing every live instance with a force-stop button.
 - Docker access goes through `docker-socket-proxy`, scoped to only the
@@ -63,12 +71,103 @@ Verified against a real local CTFd instance and Docker Swarm cluster,
 and deployed to a real VPS behind Cloudflare. See `docs/TASKS.md` for
 the full detailed history.
 
+## How it works
+
+A player clicks **Spawn Instance**. CTFd's plugin asks Docker Swarm, through
+a locked-down socket proxy, for a service named after the challenge and the
+team. Traefik picks the new service up from its labels and routes a random
+subdomain to it. Nothing is stored in CTFd's database about running
+instances: Docker's service labels are the record, and a reaper removes
+instances whose time is up.
+
+```mermaid
+flowchart LR
+    player([Player browser])
+
+    subgraph ctfd_host["CTFd (docker compose)"]
+        ctfd["CTFd + swarm plugin<br/>routes, reaper"]
+        redis[("Redis<br/>CTFd cache, rate limits,<br/>instance slots")]
+        db[("MariaDB<br/>challenge settings")]
+        proxy["docker-socket-proxy<br/>services, tasks, networks only"]
+    end
+
+    subgraph swarm["Docker Swarm"]
+        manager["Swarm manager<br/>Docker API"]
+        traefik["Traefik<br/>Swarm provider"]
+        chal1["chal-1-team-7"]
+        chal2["chal-2-team-9"]
+    end
+
+    player -- "challenge page,<br/>spawn, stop, status" --> ctfd
+    player -- "http(s)://{random}.{CTF_BASE_DOMAIN}" --> traefik
+    ctfd --> redis
+    ctfd --> db
+    ctfd -- "Docker API over TCP" --> proxy
+    proxy -- "docker.sock, read-only" --> manager
+    manager -- "runs" --> chal1
+    manager -- "runs" --> chal2
+    traefik -. "reads labels every 2s" .-> manager
+    traefik --> chal1
+    traefik --> chal2
+    ctfd -. "readiness probe" .-> traefik
+```
+
+### Spawning an instance
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as Player
+    participant C as CTFd plugin
+    participant R as Redis
+    participant D as Docker (via proxy)
+    participant T as Traefik
+
+    P->>C: POST /swarm/spawn/{challenge}
+    Note over C: login, challenge visible, CTF running,<br/>email verified, rate limit,<br/>not locked, prerequisites solved
+    C->>D: service chal-{challenge}-team-{team} exists?
+    alt already running
+        D-->>C: existing service
+        C-->>P: same link and expiry
+    else new instance
+        C->>R: reserve a slot (Lua: global cap + team cap)
+        R-->>C: ok, or cap reached (503)
+        C->>D: create network net-team-{team} if missing
+        C->>D: create service: image, labels, CPU/memory limits,<br/>networks net-team-{team} + ctf-public
+        loop up to 30s
+            C->>D: task state?
+        end
+        Note over C,D: an image HEALTHCHECK keeps the task<br/>"starting" until it passes
+        loop up to 20s
+            C->>T: GET / with Host: {subdomain}
+        end
+        Note over C,T: Traefik's 404 means not routed yet.<br/>A timeout only logs a warning.
+        C-->>P: link http(s)://{subdomain}:{port}/ and expiry
+    end
+    P->>T: open the link
+    T->>D: forward to the task on ctf-public
+```
+
+### Networks
+
+Every challenge container joins its team's own overlay network, shared only
+with that team's other instances, and `ctf-public`, the one network Traefik
+sits on. Traefik's own service never changes when instances come and go, so
+it never restarts.
+
+[docs/architecture.md](docs/architecture.md) covers the rest: how the
+instance caps hold under concurrent spawns, the instance lifecycle and
+reaper, the two-server layout, and where each piece of state lives.
+
 ## Quickstart
 
 ### Requirements
 
-- Docker Desktop, Swarm mode enabled.
-- A running CTFd install (own `docker-compose.yml`), separate from this repo.
+- Docker with Swarm mode enabled. Use Linux for a real event; Docker
+  Desktop works for trying it out locally.
+- A running CTFd install (own `docker-compose.yml`), separate from this
+  repo, using Redis as its cache (`REDIS_URL`, the default in CTFd's
+  compose file). The rate limiter and instance caps need it.
 
 ### Automated deploy
 
@@ -114,7 +213,7 @@ Every challenge uses 2 addresses on `ctf-public`, so the subnet caps how many in
 
 ### 2. Deploy Traefik
 
-Create `traefik/.env` from [`traefik/.env.example`](<D:/swarm plugin/traefik/.env.example>):
+Create `traefik/.env` from [`traefik/.env.example`](traefik/.env.example):
 
 ```
 cp traefik/.env.example traefik/.env
@@ -252,6 +351,8 @@ As a player, open that challenge and click Spawn Instance. A link and countdown 
 | `CTF_TRAEFIK_INTERNAL_URL` | Where CTFd reaches Traefik's HTTP port to check a new challenge is routed before showing its link. The scripts set `http://host.docker.internal:<CTF_PUBLIC_PORT>` and add `extra_hosts: host.docker.internal:host-gateway` to the ctfd service. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_CONCURRENT_INSTANCES` | Cap on total running instances across all teams. Both deploy scripts ask for it (showing the challenge node's memory) and write it here; default 150. | CTFd's `docker-compose.yml` |
 | `CTF_MAX_INSTANCES_PER_TEAM` | Cap on concurrent instances for a single team. Asked for the same way; default 3. | CTFd's `docker-compose.yml` |
+| `CTF_PUBLIC_SUBNET` | Subnet the deploy scripts give `ctf-public` when they create it; default `10.200.0.0/20`. It limits how many instances can run at once. | Traefik's `.env` |
+| `CTF_SWARM_WORKER_CONSTRAINT` | Swarm placement constraint for challenge services, e.g. `node.labels.ctf-role==challenge`. Set by `deploy-two-vps.sh`; empty means any node. | CTFd's `docker-compose.yml` |
 
 `traefik/.env` and CTFd's own `docker-compose.yml` are two entirely separate files read by two entirely separate processes - nothing copies one into the other. A variable only listed under "Traefik's `.env`" has no effect if set anywhere else, and vice versa. See `traefik/.env.example`, the only env template in this repo, for details and defaults on each.
 
