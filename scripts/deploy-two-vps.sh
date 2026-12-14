@@ -25,6 +25,7 @@ TRAEFIK_ENV="$REPO_ROOT/traefik/.env"
 TRAEFIK_STACK="$REPO_ROOT/traefik/docker-stack.yml"
 TRAEFIK_STACK_SSL="$REPO_ROOT/traefik/docker-stack.ssl.yml"
 TRAEFIK_STACK_CERTS="$REPO_ROOT/traefik/docker-stack.certs.yml"
+DOCKER_SOCKET_PROXY_IMAGE="tecnativa/docker-socket-proxy:3.4@sha256:0467aabfeed03217eda01a041ac7b207d764370658c6f3e1d48a08cbe2d8204d"
 
 CTFD_DIR="${1:-}"
 MANAGER_IP="${2:-}"
@@ -237,8 +238,9 @@ fi
 
 COMPOSE_FILE="$CTFD_DIR/docker-compose.yml"
 cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak"
+export DOCKER_SOCKET_PROXY_IMAGE
 "$YQ" -i '
-  .services.docker-proxy.image = "tecnativa/docker-socket-proxy:latest" |
+  .services.docker-proxy.image = strenv(DOCKER_SOCKET_PROXY_IMAGE) |
   .services.docker-proxy.environment = ["SERVICES=1","TASKS=1","NETWORKS=1","SWARM=0","CONTAINERS=0","IMAGES=0","VOLUMES=0","EXEC=0","POST=1"] |
   .services.docker-proxy.volumes = ["/var/run/docker.sock:/var/run/docker.sock:ro"] |
   .services.docker-proxy.networks.internal = {} |

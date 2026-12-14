@@ -19,6 +19,7 @@ TRAEFIK_ENV="$REPO_ROOT/traefik/.env"
 TRAEFIK_STACK="$REPO_ROOT/traefik/docker-stack.yml"
 TRAEFIK_STACK_SSL="$REPO_ROOT/traefik/docker-stack.ssl.yml"
 TRAEFIK_STACK_CERTS="$REPO_ROOT/traefik/docker-stack.certs.yml"
+DOCKER_SOCKET_PROXY_IMAGE="tecnativa/docker-socket-proxy:3.4@sha256:0467aabfeed03217eda01a041ac7b207d764370658c6f3e1d48a08cbe2d8204d"
 
 CTFD_DIR="${1:-}"
 
@@ -82,12 +83,45 @@ if ! command -v yq >/dev/null 2>&1; then
     YQ_BIN="$SCRIPT_DIR/yq"
     UNAME_S="$(uname -s | tr '[:upper:]' '[:lower:]')"
     UNAME_M="$(uname -m)"
-    case "$UNAME_M" in
-        x86_64) YQ_ARCH="amd64" ;;
-        aarch64|arm64) YQ_ARCH="arm64" ;;
-        *) die "Unsupported architecture for auto-downloading yq: $UNAME_M. Install yq manually and re-run." ;;
+    YQ_VERSION="v4.55.1"
+    # These are the published GitHub asset digests for yq v4.55.1.
+    case "$UNAME_S:$UNAME_M" in
+        linux:x86_64)
+            YQ_ARCH="amd64"
+            YQ_SHA256="6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9"
+            ;;
+        linux:aarch64|linux:arm64)
+            YQ_ARCH="arm64"
+            YQ_SHA256="69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9"
+            ;;
+        darwin:x86_64)
+            YQ_ARCH="amd64"
+            YQ_SHA256="112156510d0b78a31ed1a6dc7277bf6c7e7b8914a5792e6df3864614e2947a4d"
+            ;;
+        darwin:arm64)
+            YQ_ARCH="arm64"
+            YQ_SHA256="62907c8dd0e5b1679716271c7f9b1e21f09678f0a2d3b02cbad27d86b3189c13"
+            ;;
+        *)
+            die "Unsupported platform for auto-downloading yq: $UNAME_S/$UNAME_M. Install yq manually and re-run."
+            ;;
     esac
-    curl -sSL -o "$YQ_BIN" "https://github.com/mikefarah/yq/releases/latest/download/yq_${UNAME_S}_${YQ_ARCH}"
+    if ! curl -fsSL --retry 3 -o "$YQ_BIN" "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_${UNAME_S}_${YQ_ARCH}"; then
+        rm -f -- "$YQ_BIN"
+        die "Could not download yq ${YQ_VERSION} for ${UNAME_S}/${YQ_ARCH}."
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        YQ_ACTUAL_SHA256="$(sha256sum "$YQ_BIN" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        YQ_ACTUAL_SHA256="$(shasum -a 256 "$YQ_BIN" | awk '{print $1}')"
+    else
+        rm -f -- "$YQ_BIN"
+        die "sha256sum or shasum is required to verify the downloaded yq binary."
+    fi
+    if [ "$YQ_ACTUAL_SHA256" != "$YQ_SHA256" ]; then
+        rm -f -- "$YQ_BIN"
+        die "yq ${YQ_VERSION} checksum mismatch: expected $YQ_SHA256, got $YQ_ACTUAL_SHA256."
+    fi
     chmod +x "$YQ_BIN"
     YQ="$YQ_BIN"
 else
@@ -280,14 +314,14 @@ cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak"
 if [ "$("$YQ" e '.services.docker-proxy // "MISSING"' "$COMPOSE_FILE")" = "MISSING" ]; then
     log "Adding docker-proxy service to docker-compose.yml..."
     "$YQ" -i '
-      .services.docker-proxy.image = "tecnativa/docker-socket-proxy:latest" |
       .services.docker-proxy.environment = ["SERVICES=1","TASKS=1","NETWORKS=1","SWARM=0","CONTAINERS=0","IMAGES=0","VOLUMES=0","EXEC=0","POST=1"] |
       .services.docker-proxy.volumes = ["/var/run/docker.sock:/var/run/docker.sock:ro"] |
       .services.docker-proxy.networks.internal = {}
     ' "$COMPOSE_FILE"
 else
-    log "docker-proxy service already present, leaving it as-is."
+    log "docker-proxy service already present; pinning its image and leaving other settings as-is."
 fi
+"$YQ" -i ".services.docker-proxy.image = \"$DOCKER_SOCKET_PROXY_IMAGE\"" "$COMPOSE_FILE"
 
 add_ctfd_env_if_missing() {
     local key="$1" value="$2"
